@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.serialization import pkcs7
 from cryptography.x509.oid import NameOID
 from psycopg import sql
 
-from decompai import database
+from decompai import database, heuristics
 from decompai.cli import analyze
 from decompai.certificates import extract_certificates
 
@@ -122,6 +122,71 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM samples").fetchone()["n"], 1)
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM analysis_runs").fetchone()["n"], 2)
             self.assertEqual(conn.execute("SELECT family FROM family_observations").fetchone()["family"], "FixtureFamily")
+
+    def test_high_score_registers_hash_without_feedback_or_duplicates(self):
+        rules = self.root / "rules"
+        (rules / "fixture.yar").write_text('''
+            rule inert { meta: score=100
+            strings: $a="INERT-TEST-INDICATOR-90210"
+            condition: $a }
+        ''')
+        database.import_data(self.config, rules=rules)
+        data = EXAMPLE.read_bytes() + b"INERT-TEST-INDICATOR-90210"
+        first = self.scan(data)
+        self.assertEqual(first["heuristic"]["score"], 100)
+        self.assertEqual(first["heuristic"]["coverage"]["status"], "limited")
+        self.assertEqual(first["database"]["hash_registration"]["status"], "added")
+        second = self.scan(data)
+        self.assertTrue(second["database"]["hash_match"])
+        self.assertEqual(second["database"]["hash_source"], database.HEURISTIC_SOURCE)
+        self.assertEqual(second["database"]["hash_registration"]["status"], "present")
+        self.assertEqual(second["heuristic"]["raw_score"], first["heuristic"]["raw_score"])
+        self.assertEqual(second["verdict"], "требует проверки")
+        self.assertFalse(any(f["kind"] == "known_sample" for f in second["findings"]))
+        with database.connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM known_hashes").fetchone()["n"], 1)
+            saved = conn.execute("SELECT report FROM analysis_runs WHERE run_id=%s",
+                                 (second["run_id"],)).fetchone()["report"]
+        self.assertEqual(saved, second)
+
+    def test_registration_threshold_and_unavailable_scores(self):
+        for index, (score, raw, expected) in enumerate([
+            (99, 99, "below_threshold"), (100, 100, "added"),
+            (100, 125, "added"), (None, 125, "below_threshold"),
+        ]):
+            with self.subTest(score=score, raw=raw):
+                rating = dict(score=score, raw_score=raw, contributions=[])
+                with patch.object(heuristics, "score", return_value=rating):
+                    report = self.scan(EXAMPLE.read_bytes() + bytes([index]))
+                self.assertEqual(report["database"]["storage"], "saved")
+                self.assertEqual(report["database"]["hash_registration"]["status"], expected)
+                with database.connect() as conn:
+                    hit = conn.execute("SELECT source FROM known_hashes WHERE sha256=%s",
+                                       (report["sha256"],)).fetchone()
+                self.assertEqual(bool(hit), expected == "added")
+
+    def test_import_upgrades_local_source_and_registration_preserves_it(self):
+        digest = hashlib.sha256(EXAMPLE.read_bytes()).hexdigest()
+        report = dict(sha256=digest, heuristic=dict(score=100, raw_score=125))
+        with database.connect() as conn:
+            self.assertEqual(database.register_heuristic_hash(conn, report)["status"], "added")
+        path = self.root / "hashes"
+        path.write_text(digest + "\n")
+        database.import_data(self.config, hashes=path)
+        with database.connect() as conn:
+            result = database.register_heuristic_hash(conn, report)
+        self.assertEqual(result["status"], "present")
+        self.assertEqual(result["source"], database.SOURCE)
+        self.assertEqual(self.scan(EXAMPLE.read_bytes())["verdict"], "найдены признаки угрозы")
+
+    def test_failed_registration_rolls_back_analysis(self):
+        with patch.object(database, "register_heuristic_hash", side_effect=database.psycopg.OperationalError):
+            report = self.scan(EXAMPLE.read_bytes())
+        self.assertEqual(report["database"]["storage"], "failed")
+        self.assertEqual(report["database"]["hash_registration"]["status"], "failed")
+        with database.connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM samples").fetchone()["n"], 0)
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM analysis_runs").fetchone()["n"], 0)
 
     def test_external_rules_also_apply_to_clr_and_invalid_inputs(self):
         data = bytearray(EXAMPLE.read_bytes())

@@ -15,6 +15,8 @@ import yara
 CONFIG = Path.home() / ".config/decompai/database.json"
 HEX256 = re.compile(r"[0-9a-f]{64}")
 SOURCE = "MalwareBazaar"
+HEURISTIC_SOURCE = "DecompAI heuristics"
+HASH_REGISTRATION_THRESHOLD = 100
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS known_hashes (
  sha256 text PRIMARY KEY CHECK (sha256 ~ '^[0-9a-f]{64}$'),
@@ -96,8 +98,9 @@ def import_hashes(conn, path):
     inserted = conn.execute("""
         INSERT INTO known_hashes (sha256, source)
         SELECT DISTINCT sha256, %s FROM hash_import
-        ON CONFLICT (sha256) DO NOTHING
-    """, (SOURCE,)).rowcount
+        ON CONFLICT (sha256) DO UPDATE SET source=excluded.source, imported_at=now()
+        WHERE known_hashes.source=%s
+    """, (SOURCE, HEURISTIC_SOURCE)).rowcount
     return dict(records=count, inserted=inserted)
 
 
@@ -235,11 +238,15 @@ def apply_hash_match(report):
     if not source:
         return
     from .classifier import add_evidence, add_finding
+    local = source == HEURISTIC_SOURCE
     ref = add_evidence(report, "postgresql", report["sha256"], type="file",
-                       asm_reason="Точное совпадение SHA-256 с импортированным списком.",
+                       asm_reason="Точное совпадение SHA-256 с базой индикаторов.",
                        indicator_source=source)
-    add_finding(report, "DATABASE_SHA256", "known_sample",
-                "SHA-256 присутствует в базе вредоносных образцов " + source + ".",
+    add_finding(report, "DATABASE_HEURISTIC_SHA256" if local else "DATABASE_SHA256",
+                "heuristic" if local else "known_sample",
+                ("SHA-256 ранее зарегистрирован по высокому рейтингу DecompAI. "
+                 "Это результат локальной эвристики, требующий проверки." if local else
+                 "SHA-256 присутствует в базе вредоносных образцов " + source + "."),
                 [ref], source=source, scope="whole-file")
 
 
@@ -270,6 +277,25 @@ def match_certificates(report):
         report["warnings"].append("Проверка сертификатов по PostgreSQL не завершилась.")
 
 
+def register_heuristic_hash(conn, report):
+    """Register high-scoring hashes without replacing imported provenance."""
+    rating = report.get("heuristic") or {}
+    raw_score = rating.get("raw_score", rating.get("score"))
+    eligible = (rating.get("score") is not None
+                and isinstance(raw_score, (int, float))
+                and raw_score >= HASH_REGISTRATION_THRESHOLD)
+    result = dict(status="below_threshold", threshold=HASH_REGISTRATION_THRESHOLD)
+    if eligible:
+        inserted = conn.execute("""
+            INSERT INTO known_hashes(sha256,source) VALUES(%s,%s)
+            ON CONFLICT(sha256) DO NOTHING
+        """, (report["sha256"], HEURISTIC_SOURCE)).rowcount
+        result["status"] = "added" if inserted else "present"
+        result["source"] = conn.execute("SELECT source FROM known_hashes WHERE sha256=%s",
+                                        (report["sha256"],)).fetchone()["source"]
+    return result
+
+
 def save_analysis(report):
     if configuration() is None or not report["sha256"]:
         return
@@ -280,6 +306,7 @@ def save_analysis(report):
                 INSERT INTO samples(sha256,size) VALUES(%s,%s)
                 ON CONFLICT(sha256) DO UPDATE SET last_seen=now(), size=excluded.size
             """, (report["sha256"], report["size"]))
+            report["database"]["hash_registration"] = register_heuristic_hash(conn, report)
             conn.execute("""
                 INSERT INTO analysis_runs(run_id,sha256,report) VALUES(%s,%s,%s)
                 ON CONFLICT(run_id) DO NOTHING
@@ -294,6 +321,8 @@ def save_analysis(report):
                           finding["source"], finding["strength"]))
     except (psycopg.Error, ValueError):
         report["database"]["storage"] = "failed"
+        report["database"]["hash_registration"] = dict(status="failed",
+                                                       threshold=HASH_REGISTRATION_THRESHOLD)
         report["warnings"].append("Не удалось сохранить результат анализа в PostgreSQL.")
 
 

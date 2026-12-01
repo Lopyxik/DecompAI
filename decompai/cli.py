@@ -118,6 +118,11 @@ def describe(report):
     if db:
         lines.append("База индикаторов: " + db.get("status", "disabled")
                      + " | сохранение: " + db.get("storage", "skipped"))
+        registration = db.get("hash_registration")
+        if registration:
+            lines.append("Регистрация SHA-256: " + registration["status"]
+                         + " | порог: " + str(registration["threshold"])
+                         + " | источник: " + registration.get("source", "—"))
     for cert in report.get("certificates", []):
         lines.extend(["Сертификат: " + safe(cert["subject"]),
                       "Издатель: " + safe(cert["issuer"]), "Отпечаток SHA-256: " + cert["sha256"]])

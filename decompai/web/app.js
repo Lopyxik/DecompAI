@@ -3,7 +3,7 @@
 const byId = id => document.getElementById(id);
 const stageNames = [
   ["context", "Имя и команды в содержимом", "STATIC"],
-  ["database_hash", "База MalwareBazaar", "SHA-256"],
+  ["database_hash", "База SHA-256", "Индикаторы"],
   ["external_yara", "Загруженные правила", "YARA"],
   ["certificate_lookup", "Блок-лист сертификатов", "CSCB"],
   ["headers", "Структура файла", "PE"],
@@ -105,9 +105,19 @@ function showDetection() {
   }
   if (report?.database?.storage) {
     const text = report.database.storage === "saved"
-      ? "Результат сохранён в PostgreSQL. Новые SHA-256 добавляются в историю анализа."
+      ? "Результат сохранён в истории анализа PostgreSQL."
       : "Сохранение результата в PostgreSQL не завершилось.";
     matches.append(element("p", text, "empty"));
+    const registration = report.database.hash_registration;
+    if (registration) {
+      const messages = {
+        added: "SHA-256 добавлен в базу индикаторов: локальная эвристика DecompAI.",
+        present: "SHA-256 уже есть в базе индикаторов. Источник: " + registration.source + ".",
+        below_threshold: "Порог автодобавления SHA-256 в индикаторы: " + registration.threshold + " баллов.",
+        failed: "Не удалось сохранить SHA-256 в базе индикаторов.",
+      };
+      if (messages[registration.status]) matches.append(element("p", messages[registration.status], "empty"));
+    }
   }
   showStages();
 }
