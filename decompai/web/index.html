@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Анализ файла · DecompAI</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 8V5a1 1 0 0 1 1-1h5l2 3h8a1 1 0 0 1 1 1v2M3 10h18l-3 9H4z"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3m6-3v3m-6 12v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/><rect x="10" y="10" width="4" height="4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 4-3.4 6.8-8 9-4.6-2.2-8-5-8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8m-8 4h5"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M2 12h5l3-7 4 14 3-7h5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V4H4v13h4"/></symbol>
+  </svg>
+  <header class="topbar">
+    <div class="bar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Decomp<span>AI</span></div>
+      <span class="local"><i></i>Локальный режим</span>
+    </div>
+  </header>
+  <main class="workspace">
+    <div class="heading">
+      <div><h1>Анализ файла</h1><p>Статическая проверка Windows-программ</p></div>
+    </div>
+    <section id="drop" class="drop-zone" aria-labelledby="drop-title">
+      <div class="file-art" aria-hidden="true"><span class="file-back"></span><span class="file-page"><i></i><b>01</b></span><span class="scan-line"></span></div>
+      <div class="drop-copy"><h2 id="drop-title">Перетащите файл сюда</h2><p>Windows EXE или DLL <span>·</span> до 32 МиБ</p></div>
+      <button id="browse" class="primary"><svg class="icon"><use href="#i-folder"/></svg>Обзор файлов</button>
+      <input id="file" type="file" hidden>
+    </section>
+    <p id="error" role="alert" hidden></p>
+    <section class="summary" aria-label="Сводка проверки">
+      <div class="gauge-card"><div id="gauge" class="gauge"><strong id="count">—</strong><span>находок</span></div></div>
+      <div class="result-card">
+        <div class="result-strip"><span id="status" role="status"><i></i><span>Ожидание файла</span></span><span id="elapsed"></span></div>
+        <div class="result-body"><div class="file-meta"><div id="filename">Файл не выбран</div><div class="hash-line"><span>SHA-256</span><code id="digest">—</code><button id="copy" class="icon-button" aria-label="Скопировать SHA-256" title="Скопировать SHA-256" hidden><svg class="icon"><use href="#i-copy"/></svg></button></div></div>
+          <div class="size"><small>Размер</small><span id="size">—</span></div></div>
+      </div>
+    </section>
+    <section class="heuristic-card" aria-labelledby="heuristic-title">
+      <div id="heuristic-meter" class="heuristic-meter"><strong id="heuristic-score">—</strong><span>из 100</span></div>
+      <div class="heuristic-copy"><h2 id="heuristic-title">Эвристический рейтинг <span id="heuristic-level"></span></h2>
+        <p id="heuristic-description">Оценка подозрительных признаков появится после проверки файла.</p>
+        <p id="heuristic-coverage"></p>
+      </div>
+      <div class="deep-action"><button id="deep-analyze" class="secondary" disabled><svg class="icon"><use href="#i-chip"/></svg>Углублённый анализ</button><small id="engine-status">Ghidra · проверяем доступность</small></div>
+      <div id="heuristic-breakdown"></div>
+    </section>
+    <nav class="tabs" aria-label="Разделы отчёта">
+      <button class="tab active" data-panel="detection" aria-pressed="true"><svg class="icon"><use href="#i-shield"/></svg>Обнаружение</button>
+      <button class="tab" data-panel="details" aria-pressed="false"><svg class="icon"><use href="#i-file"/></svg>Сведения о файле</button>
+      <button class="tab" data-panel="evidence" aria-pressed="false"><svg class="icon"><use href="#i-layers"/></svg>Доказательства</button>
+      <button class="tab" data-panel="ghidra-panel" aria-pressed="false"><svg class="icon"><use href="#i-chip"/></svg>Код Ghidra</button>
+    </nav>
+    <div id="detection">
+      <div id="notice" class="notice"><svg class="icon"><use href="#i-shield"/></svg><span>Файл анализируется на этом компьютере без запуска программы.</span></div>
+      <div id="matches"></div>
+      <section><div class="section-title"><h2>Этапы проверки</h2><span id="stage-summary"></span></div><div id="stages" class="stage-grid"></div></section>
+    </div>
+    <section id="details" hidden><h2 class="panel-title">Сведения о файле</h2><div id="detail-content"></div></section>
+    <section id="evidence" hidden><h2 class="panel-title">Доказательства</h2><div id="evidence-content"></div></section>
+    <section id="ghidra-panel" hidden><h2 class="panel-title">Углублённый статический анализ</h2><div id="ghidra-content"></div></section>
+    <footer id="exports" hidden><span>Скачать отчёт</span><a id="json-export" download><svg class="icon"><use href="#i-download"/></svg>JSON</a><a id="txt-export" download><svg class="icon"><use href="#i-download"/></svg>TXT с ASM</a></footer>
+  </main>
+</body>
+</html>

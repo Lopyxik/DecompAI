@@ -1,0 +1,123 @@
+import hashlib
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from decompai.cli import MAX_BYTES, analyze
+from decompai.classifier import BEHAVIOR_RULES, add_behavior_findings, classify, decide
+from decompai.worker import inspect
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+class StaticTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.out = self.base / "out"
+        self.control = (EXAMPLES / "empty.exe").read_bytes()
+
+    def scan(self, data):
+        path = self.base / "input.bin"
+        path.write_bytes(data)
+        report = inspect(path, hashlib.sha256(data).hexdigest())
+        classify(report)
+        return report
+
+    def test_clean_controls(self):
+        for filename in ["empty.exe", "file.exe", "pid.exe"]:
+            with self.subTest(filename=filename):
+                report, _ = analyze(EXAMPLES / filename, self.out)
+                self.assertEqual(report["route"], "needs_sandbox")
+                self.assertEqual(report["verdict"], "признаков не обнаружено")
+                self.assertEqual(report["sandbox"]["status"], "skipped")
+                self.assertEqual(report["classes"], [])
+                self.assertEqual(report["input_status"], "supported")
+        report, _ = analyze(EXAMPLES / "file.exe", self.out, static_only=True)
+        self.assertIn("--static-only", report["sandbox"]["reason"])
+        self.assertIn("CreateFileW", [imp["name"] for imp in report["pe"]["imports"]])
+
+    def test_supported_anomalies(self):
+        data = bytearray(self.control)
+        nt = struct.unpack_from("<I", data, 60)[0]
+        opt = nt + 24
+        section = opt + struct.unpack_from("<H", data, nt + 20)[0]
+        flags = struct.unpack_from("<I", data, section + 36)[0]
+        struct.pack_into("<I", data, section + 36, flags | 0x80000000)
+        struct.pack_into("<I", data, opt+16, 0x2000)
+        report = self.scan(data)
+        self.assertEqual({f["rule"] for f in report["findings"]}, {"PE_WX_SECTION", "PE_ENTRY_LOCATION"})
+        self.assertEqual(decide(report)[1], "needs_sandbox")
+        self.assertEqual(report["classes"], [])
+
+    def test_invalid_unsupported_and_limits(self):
+        nt = struct.unpack_from("<I", self.control, 60)[0]
+        variants = [(b"not an EXE", "invalid"), (self.control[:nt+10], "invalid"),
+                    (self.control[:-800], "invalid")]
+        for offset, fmt, value in [(nt+4,"H",0xaa64), (nt+22,"H",0x2002),
+                                   (nt+24+68,"H",1), (nt+24+112+14*8,"I",0x1234)]:
+            data = bytearray(self.control)
+            struct.pack_into("<"+fmt, data, offset, value)
+            variants.append((data, "unsupported"))
+        for data, status in variants:
+            with self.subTest(status=status, size=len(data)):
+                result = self.scan(data)
+                self.assertEqual(result["input_status"], status)
+                self.assertEqual(decide(result)[1], "stop")
+        large = self.base / "large.exe"
+        with large.open("wb") as handle:
+            handle.truncate(MAX_BYTES + 1)
+        report, directory = analyze(large, self.out)
+        self.assertEqual(report["route"], "stop")
+        self.assertIsNone(report["sha256"])
+        self.assertTrue((directory / "report.json").is_file())
+
+    def test_failed_and_missing_input_returns_report(self):
+        with patch("decompai.cli.WORKER_SECONDS", 0):
+            report, _ = analyze(EXAMPLES / "empty.exe", self.out)
+        self.assertEqual(report["stages"]["static"], "failed")
+        self.assertEqual(report["verdict"], "недостаточно данных")
+        missing, directory = analyze(self.base / "missing", self.out)
+        self.assertEqual(missing["route"], "stop")
+        self.assertTrue((directory / "findings.txt").is_file())
+
+    def test_wide_strings_and_duplicate_locations(self):
+        data = self.control + ("P2PInfect\0winminer\0winminer").encode("utf-16le")
+        result = self.scan(data)
+        self.assertTrue(any(s["encoding"] == "UTF-16LE" and "P2PInfect" in s["text"]
+                            for s in result["pe"]["strings"]))
+        self.assertFalse(result["classes"])
+
+
+class BehaviorTests(unittest.TestCase):
+    @staticmethod
+    def observation(kind, record_id, source="sysmon", subject="same-object"):
+        return dict(kind=kind, record_id=record_id, source=source, subject=subject, mode="test", sha256="a"*64)
+
+    def evaluate(self, observations):
+        report = dict(sha256="a"*64, evidence=[], findings=[])
+        add_behavior_findings(report, observations)
+        classify(report)
+        return {c["category"] for c in report["classes"]}
+
+    def test_decision_table(self):
+        for category, (a, b, veto) in BEHAVIOR_RULES.items():
+            with self.subTest(category=category):
+                first = self.observation(a, "17", "sensor-1")
+                second = self.observation(b, "91", "sensor-2")
+                self.assertEqual(self.evaluate([first, second]), {category})
+                for pair in ([first], [second], [first, first],
+                             [first, dict(second, sha256="c"*64)],
+                             [first, dict(second, subject="other")],
+                             [first, dict(second, source="sensor-1", record_id="17")],
+                             [first, second, self.observation(veto, "92")]):
+                    self.assertEqual(self.evaluate(pair), set())
+
+    def test_independent_rootkit_views_and_benign_apis(self):
+        self.assertEqual(self.evaluate([self.observation("object_present","1"),
+                                        self.observation("object_concealed","2")]), set())
+        self.assertEqual(self.evaluate([self.observation("process_access","7",subject="self"),
+                                        self.observation("file_change","8")]), set())

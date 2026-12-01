@@ -1,0 +1,41 @@
+# Python environments and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Packaging and generated build output
+build/
+dist/
+*.whl
+pip-wheel-metadata/
+
+# DecompAI run reports and temporary analysis files
+out/
+*.tmp
+*.partial
+
+# macOS and editor files
+.DS_Store
+.AppleDouble
+.LSOverride
+.vscode/
+.idea/
+
+# Coverage and local logs
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.log
+
+#db-dump
+rules/
+full_sha256.txt
+signature.txt
