@@ -10,18 +10,29 @@ import sys
 import tempfile
 import time
 import uuid
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import psutil
 
 from .classifier import classify, decide
 from .trace import read_trace
-from . import database, ghidra, heuristics, context_checks
+from . import __version__, database, ghidra, heuristics, context_checks
 
 MAX_BYTES = 32 * 1024 * 1024
 MAX_RSS = 480 * 1024 * 1024
 WORKER_SECONDS = 15
+
+
+def dependency_versions():
+    """Report installed versions; a source checkout has no distribution metadata."""
+    versions = {}
+    for name in ("decompai", "pefile", "yara-python", "capstone"):
+        try:
+            versions[name] = version(name)
+        except PackageNotFoundError:
+            versions[name] = __version__ if name == "decompai" else "unknown"
+    return versions
 
 
 def snapshot(source, target):
@@ -202,7 +213,7 @@ def analyze(path, out, static_only=False, trace_path=None, *, display_name=None,
     report = dict(schema_version=1, run_id=run_id, filename=display_name or path.name,
                   sha256=None, size=None, pe={}, warnings=[], limits=[],
                   input_status="unread", input_reason="", evidence=[], findings=[], stages={},
-                  versions={k: version(k) for k in ("decompai", "pefile", "yara-python", "capstone")})
+                  versions=dependency_versions())
     with tempfile.TemporaryDirectory(prefix="decompai-") as tmp:
         directory = Path(tmp)
         sample = directory / "sample.bin"

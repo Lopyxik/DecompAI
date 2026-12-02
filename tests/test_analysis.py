@@ -1,11 +1,14 @@
 import hashlib
+import os
 import struct
 import tempfile
 import unittest
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from unittest.mock import patch
 
-from decompai.cli import MAX_BYTES, analyze
+from decompai import __version__
+from decompai.cli import MAX_BYTES, analyze, dependency_versions
 from decompai.classifier import BEHAVIOR_RULES, add_behavior_findings, classify, decide
 from decompai.worker import inspect
 
@@ -16,6 +19,9 @@ class StaticTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, {"DECOMPAI_DB_CONFIG": ""})
+        self.env.start()
+        self.addCleanup(self.env.stop)
         self.base = Path(self.tmp.name)
         self.out = self.base / "out"
         self.control = (EXAMPLES / "empty.exe").read_bytes()
@@ -90,6 +96,14 @@ class StaticTests(unittest.TestCase):
         self.assertTrue(any(s["encoding"] == "UTF-16LE" and "P2PInfect" in s["text"]
                             for s in result["pe"]["strings"]))
         self.assertFalse(result["classes"])
+
+
+class VersionTests(unittest.TestCase):
+    def test_source_checkout_falls_back_to_package_version(self):
+        with patch("decompai.cli.version", side_effect=PackageNotFoundError("decompai")):
+            versions = dependency_versions()
+        self.assertEqual(versions["decompai"], __version__)
+        self.assertEqual(set(versions), {"decompai", "pefile", "yara-python", "capstone"})
 
 
 class BehaviorTests(unittest.TestCase):

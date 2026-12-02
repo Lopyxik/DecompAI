@@ -120,6 +120,9 @@ class Handler(BaseHTTPRequestHandler):
                 report, _ = analyze(path, self.server.out, display_name=filename, deep=mode == "deep")
         except OSError:
             return self.error(500, "Не удалось прочитать загрузку или сохранить отчёт.")
+        except Exception as exc:  # Unexpected analyzer failure must still answer the page.
+            self.log_error("analysis failed: %s", type(exc).__name__)
+            return self.error(500, "Внутренняя ошибка анализа.")
         finally:
             self.server.analysis_slot.release()
         self.reply(200, json.dumps(report, ensure_ascii=False).encode())

@@ -1,10 +1,12 @@
 import hashlib
 import http.client
 import json
+import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import quote
 
 from decompai.cli import MAX_BYTES
@@ -15,6 +17,9 @@ class UploadTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, {"DECOMPAI_DB_CONFIG": ""})
+        env.start()
+        self.addCleanup(env.stop)
         self.server = LocalServer(0, Path(tmp.name))
         thread = threading.Thread(target=self.server.serve_forever)
         thread.start()
@@ -44,6 +49,14 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(json.loads(self.request("GET", root + "report.json")[1]), report)
         self.assertIn(filename.encode(), self.request("GET", root + "findings.txt")[1])
         self.assertEqual(self.request("GET", root + "upload.bin")[0], 404)
+
+    def test_unexpected_analyzer_failure_returns_json(self):
+        headers = {"X-File-Name": "file.exe", "Content-Type": "application/octet-stream"}
+        with patch("decompai.ui.analyze", side_effect=RuntimeError("boom")):
+            status, data = self.request("POST", "/api/analyze", b"MZ", headers)
+        self.assertEqual(status, 500)
+        self.assertIn("ошибка", json.loads(data)["error"].lower())
+        self.assertEqual(list(self.server.out.iterdir()), [])
 
     def test_upload_rejections_and_catalog(self):
         headers = {"X-File-Name": "file.exe", "Content-Type": "application/octet-stream"}

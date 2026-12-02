@@ -147,7 +147,11 @@ function showDetails() {
   if (pe.subsystem) values.push(["Подсистема", pe.subsystem]);
   if (pe.timestamp_utc) values.push(["Метка времени PE", pe.timestamp_utc + " · " + pe.timestamp_note]);
   if (pe.export_count != null) values.push(["Количество экспортов", String(pe.export_count)]);
-  if (pe.overlay) values.push(["Overlay", hex(pe.overlay.offset) + " · " + formatSize(pe.overlay.size) + " · энтропия " + pe.overlay.entropy + " · область после секций, включая таблицу сертификатов"]);
+  if (pe.overlay) {
+    const scope = pe.overlay.includes_certificate_table
+      ? "область после секций, включая таблицу сертификатов" : "область после секций";
+    values.push(["Overlay", hex(pe.overlay.offset) + " · " + formatSize(pe.overlay.size) + " · энтропия " + pe.overlay.entropy + " · " + scope]);
+  }
   if (report.signature_check) {
     const labels = {verified: "Проверка пройдена", verification_failed: "Проверка не пройдена",
       unsigned: "Подпись отсутствует", unavailable: "Проверка недоступна",
@@ -216,9 +220,12 @@ function showHeuristic() {
   byId("heuristic-score").textContent = rating?.score ?? "—";
   byId("heuristic-meter").className = "heuristic-meter " + (rating?.level || "unavailable");
   byId("heuristic-level").textContent = rating ? levels[rating.level] || "" : "";
-  byId("heuristic-description").textContent = rating ? "Баллы подозрительных признаков, не вероятность заражения. Низкий балл не подтверждает безопасность." : (busy
+  const localMatch = (report?.findings || []).some(f => f.rule === "DATABASE_HEURISTIC_SHA256");
+  const description = rating ? "Баллы подозрительных признаков, не вероятность заражения. Низкий балл не подтверждает безопасность." : (busy
     ? deepMode ? "Ghidra восстанавливает функции и связи вызовов. Лимит — 120 секунд." : "Собираем статические признаки файла…"
     : "Оценка подозрительных признаков появится после проверки файла.");
+  byId("heuristic-description").textContent = description + (localMatch
+    ? " SHA-256 совпал с ранее зарегистрированным локальной эвристикой: баллы за это не начисляются, файл требует проверки." : "");
   const coverage = rating?.coverage;
   byId("heuristic-coverage").textContent = coverage
     ? "Покрытие эвристики: " + coverage.completed + " из " + coverage.total + " проверок завершено. " + (coverage.status === "limited"
