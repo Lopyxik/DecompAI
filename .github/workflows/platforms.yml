@@ -1,23 +1,100 @@
-name: DecompAI platform checks
+name: DecompAI CI
 on: [push, pull_request]
+
 permissions:
   contents: read
 
+env:
+  PYTHONUTF8: '1'
+
 jobs:
   analyze:
+    name: Build and analyze (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      PYTHONUTF8: '1'
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Build wheel and install it
+        shell: bash
+        run: |
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python -m pip install dist/*.whl
+          python -m pip check
+          decompai --help
+
+      - name: Compile Python modules
+        run: python -m compileall -q decompai examples tests
+
+      - name: Compile benign x86 and x64 PE samples from C
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install ziglang==0.13.0
+          python examples/build.py
+
+      - name: Analyze benign PE samples with installed CLI
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          examples = Path("examples").resolve()
+          for name in ("empty", "file", "pid", "pid-x86", "r77-markers"):
+              sample = examples / (name + ".exe")
+              with tempfile.TemporaryDirectory() as work:
+                  subprocess.run(["decompai", "analyze", str(sample), "--static-only"], cwd=work, check=True)
+                  [path] = (Path(work) / "out").glob("*/report.json")
+                  report = json.loads(path.read_text(encoding="utf-8"))
+                  assert report["sha256"] == hashlib.sha256(sample.read_bytes()).hexdigest(), name
+                  assert report["input_status"] == "supported", (name, report["input_reason"])
+                  assert report["verdict"] == "признаков не обнаружено", (name, report["verdict"])
+
+      - name: Run unit and UI tests
+        run: python -m unittest discover -s tests -v
+
+  feeds:
+    name: Indicator updates (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
-      - run: python -m pip check
-      - run: decompai analyze examples/empty.exe --static-only
-      - run: python -m unittest discover -s tests
+      - name: Test feed updates and imports against temporary databases
+        env:
+          DECOMPAI_TEST_DATABASE: '1'
+          DECOMPAI_DB_CONFIG: ${{ runner.temp }}/ci-postgres.json
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGPASSWORD: ci-only
+        run: |
+          printf '%s\n' '{"host":"127.0.0.1","user":"postgres","dbname":"postgres"}' > "$DECOMPAI_DB_CONFIG"
+          python -m unittest discover -s tests -p test_feeds.py -v
+          python -m unittest discover -s tests -p test_database.py -v
