@@ -71,18 +71,22 @@ def verify_signature(path, report):
     if info is None:
         report["signature_check"] = dict(status="not_applicable", reason="Тип содержимого не поддерживает проверку PE Authenticode.")
         return
-    pe = pefile.PE(str(path), fast_load=True)
-    dirs = pe.OPTIONAL_HEADER.DATA_DIRECTORY
-    present = len(dirs) > 4 and bool(dirs[4].Size or dirs[4].VirtualAddress)
+    with pefile.PE(str(path), fast_load=True) as pe:
+        dirs = pe.OPTIONAL_HEADER.DATA_DIRECTORY
+        present = len(dirs) > 4 and bool(dirs[4].Size or dirs[4].VirtualAddress)
     check = dict(present=present, status="unsigned", reason="Таблица подписи отсутствует.")
     report["signature_check"] = check
     if not present:
         return
     tool = shutil.which("osslsigncode")
     if not tool:
-        for candidate in (str(Path(sys.executable).with_name("osslsigncode")), "/opt/homebrew/bin/osslsigncode", "/usr/local/bin/osslsigncode"):
-            if Path(candidate).is_file():
-                tool = candidate
+        name = "osslsigncode.exe" if os.name == "nt" else "osslsigncode"
+        candidates = [Path(sys.executable).with_name(name)]
+        if sys.platform == "darwin":
+            candidates.extend((Path("/opt/homebrew/bin/osslsigncode"), Path("/usr/local/bin/osslsigncode")))
+        for candidate in candidates:
+            if candidate.is_file():
+                tool = str(candidate)
                 break
     if not tool:
         check.update(status="unavailable", reason="Для проверки требуется osslsigncode.")

@@ -2,7 +2,9 @@
 import hashlib
 import ipaddress
 import math
+import os
 import re
+from pathlib import Path
 import subprocess
 from collections import Counter
 from datetime import datetime, timezone
@@ -52,12 +54,14 @@ def inspect_properties(data, path, report):
     details = dict(hashes={name: hashlib.new(name, data).hexdigest() for name in ("sha256", "sha1", "md5")},
                    size=len(data), content_type="Не определён", pe=None)
     report["properties"] = details
-    try:
-        details["content_type"] = subprocess.run(
-            ["/usr/bin/file", "-b", "--", str(path)], capture_output=True,
-            text=True, timeout=2, check=True).stdout.strip()[:1000]
-    except (OSError, subprocess.SubprocessError):
-        report["warnings"].append("Определение типа содержимого недоступно.")
+    file_tool = Path("/usr/bin/file")
+    if os.name == "posix" and file_tool.is_file():
+        try:
+            details["content_type"] = subprocess.run(
+                [str(file_tool), "-b", "--", str(path)], capture_output=True,
+                text=True, errors="replace", timeout=2, check=True).stdout.strip()[:1000]
+        except (OSError, subprocess.SubprocessError):
+            report["warnings"].append("Определение типа содержимого утилитой file недоступно.")
     details["strings"] = extract_strings(data, [], report["limits"])
     details["indicators"] = indicators(details["strings"])
     details["indicator_scope"] = "Индикаторы извлечены из показанных строк. Совпадения требуют проверки контекста."
@@ -78,6 +82,8 @@ def inspect_properties(data, path, report):
                 timestamp_utc=datetime.fromtimestamp(pe.FILE_HEADER.TimeDateStamp, timezone.utc).isoformat(),
                 timestamp_note="Значение PE-заголовка задаётся создателем файла и может быть изменено.",
                 sections=[], imports=[], exports=[], resources=[])
+    if details["content_type"] == "Не определён":
+        details["content_type"] = f"Windows PE {info['image_kind']} ({info['architecture']})"
     details["pe"] = info
     for section in pe.sections:
         raw = data[section.PointerToRawData:section.PointerToRawData + section.SizeOfRawData]

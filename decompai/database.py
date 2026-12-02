@@ -68,7 +68,7 @@ def configuration():
     file = Path(path) if path else CONFIG
     if not file.exists():
         return None
-    return json.loads(file.read_text(encoding="utf-8"))
+    return json.loads(file.read_text(encoding="utf-8-sig"))
 
 
 def connect(config=None, importing=False):
@@ -142,11 +142,11 @@ def import_rules(conn, root):
         if not path.is_relative_to(root):
             raise ValueError("YARA include выходит за каталог правил.")
         text = path.read_text(encoding="utf-8-sig")
-        included[str(path.relative_to(root))] = text
+        included[path.relative_to(root).as_posix()] = text
         return text
 
     for index, path in enumerate(paths):
-        relative = str(path.relative_to(root))
+        relative = path.relative_to(root).as_posix()
         text = path.read_text(encoding="utf-8-sig")
         effective = text
         dependencies = []

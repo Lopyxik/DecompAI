@@ -19,7 +19,7 @@ def configuration():
     config = {}
     path = Path.home() / ".config" / "decompai" / "ghidra.json"
     if path.is_file():
-        config = json.loads(path.read_text(encoding="utf-8"))
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(config, dict):
             raise ValueError("ghidra.json должен содержать объект настроек.")
     home = os.environ.get("DECOMPAI_GHIDRA_HOME", os.environ.get("GHIDRA_HOME", config.get("home", "")))
@@ -27,10 +27,14 @@ def configuration():
     return Path(home).expanduser().resolve() if home else None, java
 
 
+def headless_launcher(home):
+    return home / "support" / ("analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
+
+
 def availability():
     try:
         home, _ = configuration()
-        if home and (home / "support" / "analyzeHeadless").is_file():
+        if home and headless_launcher(home).is_file():
             properties = (home / "Ghidra" / "application.properties").read_text(encoding="utf-8")
             version = next((line.split("=", 1)[1] for line in properties.splitlines()
                             if line.startswith("application.version=")), "unknown")
@@ -62,14 +66,28 @@ def stop_process(child):
 
 
 def supervise(command, directory, env, log, timeout=SECONDS):
+    if os.name == "nt" and Path(command[0]).suffix.lower() == ".bat":
+        # cmd.exe must preserve spaces and metacharacters in installation paths.
+        # Expand each argument once, inside quotes, with delayed expansion off.
+        env = env.copy()
+        args = []
+        for i, value in enumerate(command):
+            key = f"DECOMPAI_GHIDRA_ARG_{i}"
+            env[key] = value
+            args.append(f'"%{key}%"')
+        cmd = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+        command = f'"{cmd}" /d /v:off /s /c "' + " ".join(args) + '"'
     start = time.monotonic()
     with log.open("wb") as stream, subprocess.Popen(
         command, cwd=directory, env=env, stdin=subprocess.DEVNULL, stdout=stream,
-        stderr=subprocess.STDOUT, start_new_session=True,
+        stderr=subprocess.STDOUT, start_new_session=(os.name == "posix"),
     ) as child:
         try:
-            parent = psutil.Process(child.pid)
-            while child.poll() is None:
+            try:
+                parent = psutil.Process(child.pid)
+            except psutil.NoSuchProcess:
+                parent = None
+            while parent is not None and child.poll() is None:
                 if time.monotonic() - start > timeout:
                     return "timeout", "Достигнут лимит времени Ghidra (" + str(timeout) + " с)."
                 if log.stat().st_size > MAX_LOG:
@@ -86,7 +104,7 @@ def supervise(command, directory, env, log, timeout=SECONDS):
                 except psutil.NoSuchProcess:
                     pass
                 time.sleep(0.1)
-            return ("completed", "") if child.returncode == 0 else ("failed", "Ghidra завершилась с ошибкой.")
+            return ("completed", "") if child.wait() == 0 else ("failed", "Ghidra завершилась с ошибкой.")
         finally:
             stop_process(child)
 
@@ -123,7 +141,7 @@ def analyze(sample, report, directory, requested=False):
         if java:
             env["JAVA_HOME"] = str(java)
             env["PATH"] = str(Path(java) / "bin") + os.pathsep + env.get("PATH", "")
-        command = [str(home / "support" / "analyzeHeadless"), str(project), "analysis",
+        command = [str(headless_launcher(home)), str(project), "analysis",
                    "-import", str(sample), "-scriptPath", str(SCRIPTS),
                    "-preScript", "DecompAIConfigure.java", "-postScript", "DecompAIExport.java", str(output),
                    "-loader-loadLibraries", "false", "-loader-linkExistingProjectLibraries", "false",

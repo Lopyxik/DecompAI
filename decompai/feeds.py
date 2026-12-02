@@ -10,7 +10,7 @@ import tempfile
 import time
 import zipfile
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -44,7 +44,7 @@ class SafeRedirect(HTTPRedirectHandler):
 def configuration(path=None):
     path = Path(path or os.environ.get("DECOMPAI_FEEDS_CONFIG") or CONFIG).expanduser()
     try:
-        config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        config = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
     except (OSError, ValueError):
         raise UpdateError("Не удалось прочитать JSON конфигурации источников.") from None
     if not isinstance(config, dict):
@@ -126,7 +126,11 @@ def extract_rules(blob, root):
             seen = set()
             for item in entries:
                 path = PurePosixPath(item.filename)
-                if (path.is_absolute() or ".." in path.parts or "\\" in item.filename
+                # Windows normalizes trailing dots/spaces and treats names like
+                # CON and NUL as devices even inside otherwise ordinary paths.
+                invalid_component = any(part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
+                                        for part in path.parts)
+                if (invalid_component or path.is_absolute() or ".." in path.parts or "\\" in item.filename
                         or ":" in item.filename or stat.S_ISLNK(item.external_attr >> 16)):
                     raise UpdateError("Небезопасный путь в архиве YARA.")
                 target = root.joinpath(*path.parts)
@@ -253,7 +257,7 @@ def rebuild_yara(conn, downloaded, details, manifest):
     while (root / prefix).exists():
         prefix += "_"
     downloaded.rename(root / prefix)
-    feed_paths = [str(Path(prefix) / p.relative_to(downloaded)) for p in assets]
+    feed_paths = [(Path(prefix) / p.relative_to(downloaded)).as_posix() for p in assets]
     conn.execute("DELETE FROM yara_sources")
     try:
         summary = database.import_rules(conn, root)

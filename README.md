@@ -1,6 +1,58 @@
 # Установка и запуск DecompAI
 
-Команды выполняются из корня проекта в терминале macOS или Ubuntu
+Команды выполняются из корня проекта. Для быстрого анализа и веб-интерфейса достаточно Python. PostgreSQL нужен для проверки по базам индикаторов, Ghidra — для углублённого анализа.
+
+## Быстрый запуск
+
+**Windows x64, PowerShell** с установленным Python 3.12 x64
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\decompai.exe analyze .\examples\empty.exe --static-only
+.\.venv\Scripts\decompai.exe ui
+```
+
+**macOS и Linux** с Python 3.12
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/decompai analyze examples/empty.exe --static-only
+.venv/bin/decompai ui
+```
+
+Окно терминала с командой `ui` должно оставаться открытым. Интерфейс доступен по адресу [127.0.0.1:8765](http://127.0.0.1:8765/).
+
+### Базы индикаторов и Ghidra в Windows
+
+После установки и запуска сервера PostgreSQL создайте базу командой ниже. Введите пароль существующей роли `postgres` по запросу.
+
+```powershell
+.\.venv\Scripts\decompai.exe db init --host 127.0.0.1 --port 5432 --user postgres --name decompai
+```
+
+Если есть своя коллекция правил, импортируйте её через `db import --rules .\rules`. Для обновлений скопируйте шаблон конфигурации в профиль пользователя и впишите ключ MalwareBazaar.
+
+```powershell
+$config = Join-Path $HOME '.config\decompai\feeds.json'
+if (!(Test-Path $config)) { Copy-Item .\feeds.example.json $config }
+notepad $config
+.\.venv\Scripts\decompai.exe db update
+.\.venv\Scripts\decompai.exe db status
+```
+
+Для `--deep` распакуйте Ghidra и установите требуемый для её версии JDK. Укажите реальные каталоги в текущем PowerShell. Каталог Ghidra должен содержать `support\analyzeHeadless.bat`, а JDK — `bin\javac.exe`.
+
+```powershell
+$env:DECOMPAI_GHIDRA_HOME = 'C:\Tools\ghidra_12.2_PUBLIC'
+$env:DECOMPAI_JAVA_HOME = 'C:\Tools\jdk-25'
+.\.venv\Scripts\decompai.exe analyze .\examples\empty.exe --deep
+```
+
+Статус этого прохода указан в `ghidra.status` файла `report.json`. Для проверки подписей Authenticode можно дополнительно поместить `osslsigncode.exe` в `PATH`.
+
+Далее приведены команды настройки PostgreSQL и Ghidra для macOS и Linux.
 
 ## 1. Установите Python и локальный сервер PostgreSQL
 

@@ -163,7 +163,8 @@ class GhidraFailureTests(unittest.TestCase):
             sample.write_bytes(b"not executed")
             def fake_run(command, directory, env, log):
                 self.assertEqual(command[command.index("-import") + 1], str(sample))
-                self.assertEqual(command[0], "/configured/support/analyzeHeadless")
+                launcher = "analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless"
+                self.assertEqual(Path(command[0]), Path("/configured/support") / launcher)
                 log.write_text("timeout log")
                 (directory / "ghidra.json").write_text(json.dumps(dict(sample_sha256="a" * 64,
                     functions=[calls("IsDebuggerPresent")], export_complete=False, limits=[])))
@@ -176,6 +177,18 @@ class GhidraFailureTests(unittest.TestCase):
                 self.assertEqual(r["ghidra"]["status"], "partial")
                 heuristics.add_code_findings(r)
                 self.assertEqual(heuristics.score(r)["score"], 5)
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows cmd.exe")
+    def test_windows_batch_launcher_preserves_path_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Ghidra & tools"
+            root.mkdir()
+            launcher = root / "analyzeHeadless.bat"
+            launcher.write_text('@echo off\nif not "%~1"=="a & b" exit /b 3\n'
+                                'if not "%~2"=="c d" exit /b 4\nexit /b 0\n', encoding="ascii")
+            status, reason = ghidra.supervise([str(launcher), "a & b", "c d"], root,
+                                              os.environ.copy(), root / "launcher.log")
+            self.assertEqual(status, "completed", reason)
 
     @unittest.skipUnless(os.name == "posix", "process-group test requires POSIX")
     def test_timeout_kills_decompiler_child_process(self):

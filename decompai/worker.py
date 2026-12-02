@@ -115,7 +115,7 @@ def inspect(path, digest, checkpoint=None, trace=None):
     external = path.with_name("external.yarc")
     if external.exists():
         try:
-            manifest = json.loads(path.with_name("external.json").read_text())
+            manifest = json.loads(path.with_name("external.json").read_text(encoding="utf-8"))
             matches = yara.load(str(external)).match(data=data, timeout=6)
             record_matches(data, result, matches, manifest["namespaces"])
             status = "completed"
