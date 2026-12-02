@@ -1,0 +1,10 @@
+# Python runtime dependencies (versions match pyproject.toml).
+pefile==2024.8.26
+yara-python==4.5.4
+capstone==5.0.6
+psutil==7.1.3
+psycopg[binary]==3.2.10
+cryptography==46.0.3
+
+# Install the decompai command from the current checkout.
+.
