@@ -221,6 +221,53 @@ def fetch_yara(root):
     return dict(release=release["tag_name"], sha256=digest, url=url)
 
 
+def rebuild_yara(conn, downloaded, details, manifest):
+    """Compile the new Forge release together with the stored local collection."""
+    # The original updater tagged the bundle and stored only Forge sources.
+    old_feed = set(manifest.get("feed_paths", ()))
+    if "feed_sha256" in manifest and "feed_paths" not in manifest:
+        old_feed.update(manifest["namespaces"].values())
+
+    root = downloaded.parent.resolve() / "combined"
+    root.mkdir()
+    # Reserve a separate directory for the release, even if a local import
+    # already uses the same relative paths as files inside the zip.
+    assets = [p for p in downloaded.rglob("*") if p.is_file()]
+    forge_hashes = {hashlib.sha256(p.read_text(encoding="utf-8-sig").encode()).hexdigest()
+                    for p in assets if p.suffix.lower() in (".yar", ".yara")}
+    existing = conn.execute("SELECT path,sha256,source_text,error FROM yara_sources").fetchall()
+    for row in existing:
+        if row["path"] in old_feed:
+            continue
+        target = (root / row["path"]).resolve()
+        if not target.is_relative_to(root) or target == root:
+            raise UpdateError("Недопустимый путь локального правила в PostgreSQL.")
+        # An initial manual import often contains the very same Forge full
+        # file. Keep a single copy when adopting it into the managed feed.
+        if target.name == "yara-rules-full.yar" and row["sha256"] in forge_hashes:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(row["source_text"], encoding="utf-8")
+
+    prefix = "yara-forge"
+    while (root / prefix).exists():
+        prefix += "_"
+    downloaded.rename(root / prefix)
+    feed_paths = [str(Path(prefix) / p.relative_to(downloaded)) for p in assets]
+    conn.execute("DELETE FROM yara_sources")
+    try:
+        summary = database.import_rules(conn, root)
+    except (yara.Error, ValueError, OSError):
+        raise UpdateError("Не удалось собрать набор YARA; прежний набор сохранён.") from None
+    known_errors = {r["path"] for r in existing if r["error"] and r["path"] not in old_feed}
+    if set(summary["errors"]) - known_errors:
+        raise UpdateError("Появились новые ошибки компиляции YARA; прежний набор сохранён.")
+    conn.execute("UPDATE yara_bundle SET manifest=manifest || %s WHERE id=1",
+                 (Jsonb(dict(feed_sha256=details["sha256"], feed_release=details["release"],
+                             feed_paths=feed_paths)),))
+    details.update(summary, status="updated")
+
+
 def update(config, only=None, config_path=None, hours=168, force=False):
     selected = tuple(dict.fromkeys(only or SOURCES))
     if not set(selected).issubset(SOURCES) or not 1 <= hours <= 168:
@@ -242,10 +289,13 @@ def update(config, only=None, config_path=None, hours=168, force=False):
                                         (source,)).fetchone()
                 started = datetime.now(timezone.utc)
                 if source == "yara":
-                    details = fetch_yara(root)
+                    downloaded = root / "release"
+                    downloaded.mkdir()
+                    details = fetch_yara(downloaded)
+                    conn.execute("SELECT pg_advisory_xact_lock(817205)")
+                    current = conn.execute("SELECT manifest,version FROM yara_bundle WHERE id=1").fetchone()
                     if not force and previous and previous["details"].get("sha256") == details["sha256"]:
                         # Manual imports can replace the bundle after a feed update.
-                        current = conn.execute("SELECT manifest,version FROM yara_bundle WHERE id=1").fetchone()
                         unchanged = (current and current["version"] == yara.__version__
                                      and current["manifest"].get("feed_sha256") == details["sha256"])
                     else:
@@ -253,16 +303,7 @@ def update(config, only=None, config_path=None, hours=168, force=False):
                     if unchanged:
                         details["status"] = "unchanged"
                     else:
-                        conn.execute("DELETE FROM yara_sources")
-                        try:
-                            details.update(database.import_rules(conn, root))
-                        except (yara.Error, ValueError, OSError):
-                            raise UpdateError("Не удалось скомпилировать YARA Forge; прежний набор сохранён.") from None
-                        if details["errors"]:
-                            raise UpdateError("Часть правил YARA не компилируется; прежний набор сохранён.")
-                        conn.execute("UPDATE yara_bundle SET manifest=manifest || %s WHERE id=1",
-                                     (Jsonb(dict(feed_sha256=details["sha256"], feed_release=details["release"])),))
-                        details["status"] = "updated"
+                        rebuild_yara(conn, downloaded, details, current["manifest"] if current else {})
                 elif source == "hashes":
                     details = import_detections(conn, bazaar(key, "recent_detections", hours=hours))
                     details.update(status="updated", hours=hours)

@@ -205,6 +205,7 @@ def import_data(config, hashes=None, certificates=None, rules=None):
         if certificates:
             summary["certificates"] = import_certificates(conn, certificates)
         if rules:
+            conn.execute("DELETE FROM yara_sources")
             summary["rules"] = import_rules(conn, rules)
     return summary
 

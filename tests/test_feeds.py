@@ -136,7 +136,7 @@ class FeedDatabaseTests(unittest.TestCase):
         self.assertEqual(second["sources"]["yara"]["status"], "unchanged")
         with database.connect() as conn:
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM known_hashes").fetchone()["n"], 1)
-            self.assertEqual(conn.execute("SELECT count(*) AS n FROM yara_sources").fetchone()["n"], 1)
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM yara_sources").fetchone()["n"], 2)
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM indicator_updates").fetchone()["n"], 3)
         with patch.object(feeds, "download", side_effect=AssertionError("analysis must be offline")):
             report, _ = analyze(fixtures.EXAMPLE, self.root / "out")
@@ -145,6 +145,10 @@ class FeedDatabaseTests(unittest.TestCase):
         self.assertEqual(report["database"]["hash_source"], database.SOURCE)
         self.assertEqual(report["verdict"], "найдены признаки угрозы")
         self.assertEqual(report["database"]["storage"], "saved")
+        marker = self.root / "marker.exe"
+        marker.write_bytes(fixtures.EXAMPLE.read_bytes() + b"INERT-TEST-INDICATOR-90210")
+        local_report, _ = analyze(marker, self.root / "out")
+        self.assertTrue(any(f.get("rule_file") == "fixture.yar" for f in local_report["findings"]))
         self.assertEqual(self.run_update(force=True)["sources"]["yara"]["status"], "updated")
 
     def test_all_sources_rollback_on_invalid_certificate(self):
