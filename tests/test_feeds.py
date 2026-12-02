@@ -59,10 +59,18 @@ class FeedTests(unittest.TestCase):
                 feeds.bazaar("test-key", "get_cscb")
 
     def test_unsafe_and_invalid_archives(self):
-        for blob in [b"not zip", archive({"../escape.yar": "x"}),
-                     archive({"/absolute.yar": "x"}), archive({"x\\escape.yar": "x"}),
-                     archive({"README.txt": "no rules"})]:
-            with self.subTest(blob=blob[:10]), tempfile.TemporaryDirectory() as tmp:
+        # Insert a literal backslash in both ZIP headers after writing. The
+        # Windows ZIP writer would otherwise turn it into a valid slash.
+        backslash = archive({"x/escape.yar": "x"}).replace(b"x/escape.yar", b"x\\escape.yar")
+        cases = {
+            "invalid ZIP": b"not zip",
+            "parent directory": archive({"../escape.yar": "x"}),
+            "absolute path": archive({"/absolute.yar": "x"}),
+            "literal backslash": backslash,
+            "no rules": archive({"README.txt": "no rules"}),
+        }
+        for case, blob in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 with self.assertRaises(feeds.UpdateError):
                     feeds.extract_rules(blob, Path(tmp))
         with tempfile.TemporaryDirectory() as tmp:

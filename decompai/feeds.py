@@ -125,13 +125,18 @@ def extract_rules(blob, root):
                 raise UpdateError("Архив YARA превышает лимит распаковки.")
             seen = set()
             for item in entries:
-                path = PurePosixPath(item.filename)
+                # ZipInfo.filename is already normalized on Windows. Validate
+                # what the archive actually supplied before building a path.
+                name = item.orig_filename
+                if name != item.filename or "\\" in name:
+                    raise UpdateError("Небезопасный путь в архиве YARA.")
+                path = PurePosixPath(name)
                 # Windows normalizes trailing dots/spaces and treats names like
                 # CON and NUL as devices even inside otherwise ordinary paths.
                 invalid_component = any(part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
                                         for part in path.parts)
-                if (invalid_component or path.is_absolute() or ".." in path.parts or "\\" in item.filename
-                        or ":" in item.filename or stat.S_ISLNK(item.external_attr >> 16)):
+                if (invalid_component or path.is_absolute() or ".." in path.parts
+                        or ":" in name or stat.S_ISLNK(item.external_attr >> 16)):
                     raise UpdateError("Небезопасный путь в архиве YARA.")
                 target = root.joinpath(*path.parts)
                 if item.is_dir():
