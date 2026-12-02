@@ -259,8 +259,11 @@ def main():
     database.add_commands(commands)
     args = parser.parse_args()
     if args.command == "db":
+        from .feeds import UpdateError
         try:
             print(json.dumps(database.command(args), ensure_ascii=False, indent=2))
+        except UpdateError as exc:
+            parser.exit(2, "Обновление баз не выполнено: " + safe(exc) + "\n")
         except (database.psycopg.Error, OSError, ValueError, KeyError) as exc:
             parser.exit(2, "Операция с базой завершилась ошибкой (" + type(exc).__name__ + ").\n")
         return 0

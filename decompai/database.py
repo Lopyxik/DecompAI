@@ -22,6 +22,11 @@ CREATE TABLE IF NOT EXISTS known_hashes (
  sha256 text PRIMARY KEY CHECK (sha256 ~ '^[0-9a-f]{64}$'),
  source text NOT NULL, imported_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE known_hashes ADD COLUMN IF NOT EXISTS metadata jsonb NOT NULL DEFAULT '{}';
+CREATE TABLE IF NOT EXISTS indicator_updates (
+ source text PRIMARY KEY, updated_at timestamptz NOT NULL DEFAULT now(),
+ details jsonb NOT NULL
+);
 CREATE TABLE IF NOT EXISTS certificate_blocklist (
  algorithm text NOT NULL, thumbprint text NOT NULL, serial_number text NOT NULL,
  subject_cn text NOT NULL, issuer_cn text NOT NULL, reason text NOT NULL,
@@ -212,12 +217,14 @@ def prepare(report, directory):
     try:
         with connect() as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            hit = conn.execute("SELECT source FROM known_hashes WHERE sha256=%s",
+            hit = conn.execute("SELECT source, to_jsonb(known_hashes)->'metadata' AS metadata FROM known_hashes WHERE sha256=%s",
                                (report["sha256"],)).fetchone()
             bundle = conn.execute("SELECT compiled,manifest,version FROM yara_bundle WHERE id=1").fetchone()
         report["database"] = dict(status="completed", hash_match=bool(hit), storage="pending")
         report["stages"]["database_hash"] = "completed"
         report["database"]["hash_source"] = hit["source"] if hit else None
+        if hit and hit.get("metadata"):
+            report["database"]["known_sample"] = hit["metadata"]
         if bundle:
             if bundle["version"] != yara.__version__:
                 raise ValueError("Версия YARA изменилась. Повторите импорт правил.")
@@ -239,6 +246,8 @@ def apply_hash_match(report):
         return
     from .classifier import add_evidence, add_finding
     local = source == HEURISTIC_SOURCE
+    metadata = report.get("database", {}).get("known_sample", {})
+    family = metadata.get("signature") if not local else None
     ref = add_evidence(report, "postgresql", report["sha256"], type="file",
                        asm_reason="Точное совпадение SHA-256 с базой индикаторов.",
                        indicator_source=source)
@@ -247,7 +256,8 @@ def apply_hash_match(report):
                 ("SHA-256 ранее зарегистрирован по высокому рейтингу DecompAI. "
                  "Это результат локальной эвристики, требующий проверки." if local else
                  "SHA-256 присутствует в базе вредоносных образцов " + source + "."),
-                [ref], source=source, scope="whole-file")
+                [ref], source=source, scope="whole-file",
+                **({"family": family} if family else {}))
 
 
 def match_certificates(report):
@@ -339,6 +349,8 @@ def add_commands(commands):
     imp.add_argument("--certificates", type=Path)
     imp.add_argument("--rules", type=Path)
     sub.add_parser("status", help="Количество записей и ошибки компиляции")
+    from . import feeds
+    feeds.add_command(sub)
 
 
 def setup(config):
@@ -369,6 +381,9 @@ def command(args):
     config = configuration()
     if config is None:
         raise ValueError("Сначала выполните decompai db init.")
+    if args.db_command == "update":
+        from . import feeds
+        return feeds.update(config, args.only, args.config, args.hours, args.force)
     if args.db_command == "import":
         if not any((args.hashes, args.certificates, args.rules)):
             raise ValueError("Укажите --hashes, --certificates или --rules.")
@@ -379,4 +394,7 @@ def command(args):
             from psycopg import sql
             counts[name] = conn.execute(sql.SQL("SELECT count(*) AS n FROM {}").format(sql.Identifier(name))).fetchone()["n"]
         counts["rule_errors"] = conn.execute("SELECT path,error FROM yara_sources WHERE error IS NOT NULL").fetchall()
+        if conn.execute("SELECT to_regclass('indicator_updates') AS name").fetchone()["name"]:
+            counts["updates"] = conn.execute(
+                "SELECT source,updated_at::text,details FROM indicator_updates ORDER BY source").fetchall()
     return counts
