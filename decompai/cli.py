@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -48,14 +49,20 @@ def snapshot(source, target):
 
 def parse_in_worker(sample, digest, directory, trace=None):
     result = directory / "parsed.json"
-    command = [sys.executable, "-I", "-m", "decompai.worker",
+    # Load the same project as the parent, including when launched from a checkout.
+    # Isolated mode keeps the temporary working directory off the import path.
+    package_root = Path(__file__).resolve().parent.parent
+    bootstrap = ("import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
+                 "runpy.run_module('decompai.worker',run_name='__main__',alter_sys=True)")
+    command = [sys.executable, "-I", "-c", bootstrap, str(package_root),
                str(sample), digest, str(result)]
     if trace is not None:
         trace_file = directory / "trace.json"
         trace_file.write_text(json.dumps(trace), encoding="utf-8")
         command.append(str(trace_file))
-    with subprocess.Popen(command, cwd=directory, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            command, cwd=directory, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=errors) as child:
         try:
             proc = psutil.Process(child.pid)
             deadline = time.monotonic() + WORKER_SECONDS
@@ -68,8 +75,18 @@ def parse_in_worker(sample, digest, directory, trace=None):
                 if time.monotonic() >= deadline:
                     raise RuntimeError("Истекло время статического анализа.")
                 time.sleep(0.025)
-            if child.wait() != 0 or not result.exists():
-                raise RuntimeError("Процесс статического анализа завершился с ошибкой.")
+            code = child.wait()
+            if code != 0 or not result.is_file():
+                if code < 0:
+                    cause = f"сигнал {signal.strsignal(-code) or -code} ({-code})"
+                elif code:
+                    cause = f"код выхода {code}"
+                else:
+                    cause = "процесс не создал parsed.json"
+                errors.seek(max(0, errors.seek(0, os.SEEK_END) - 4096))
+                detail = errors.read(4096).decode("utf-8", "replace").strip()
+                raise RuntimeError(f"Сбой статического анализа ({cause})." +
+                                   ("\n" + detail if detail else ""))
             return json.loads(result.read_text(encoding="utf-8"))
         finally:
             if child.poll() is None:
@@ -209,6 +226,7 @@ def analyze(path, out, static_only=False, trace_path=None, *, display_name=None,
                 report["warnings"].append(str(exc))
                 report["stages"]["headers"] = "completed"
             report["input_reason"] = str(exc)
+            print("Статический анализ: " + safe(exc), file=sys.stderr)
             report["stages"]["static"] = "failed"
         ghidra.analyze(sample, report, directory, requested=deep)
         heuristics.add_code_findings(report)
