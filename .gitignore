@@ -39,3 +39,7 @@ coverage.xml
 rules/
 full_sha256.txt
 signature.txt
+
+# Local API credentials
+config.json
+feeds.json
