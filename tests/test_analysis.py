@@ -1,10 +1,12 @@
 import hashlib
+import json
 import os
 import struct
 import tempfile
 import unittest
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from decompai import __version__
@@ -97,6 +99,42 @@ class StaticTests(unittest.TestCase):
         self.assertTrue(any(s["encoding"] == "UTF-16LE" and "P2PInfect" in s["text"]
                             for s in result["pe"]["strings"]))
         self.assertFalse(result["classes"])
+
+
+class SandboxPipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, {"DECOMPAI_DB_CONFIG": ""})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.base = Path(self.tmp.name)
+        self.out = self.base / "out"
+
+    def test_opt_in_sandbox_summary_is_saved(self):
+        run_id = "b" * 32
+        result = SimpleNamespace(directory="", report={
+            "schema_version": 1, "run_id": run_id, "status": "completed",
+            "runtime_seconds": 1.0, "event_count": 0, "api_calls": 0,
+            "counts": {"api": 0}, "anti_analysis": {"suspected": False},
+            "warnings": [], "errors": [],
+        })
+        with patch("decompai.sandbox.emulator.run_sandbox", return_value=result) as runner:
+            report, directory = analyze(EXAMPLES / "empty.exe", self.out, sandbox=True)
+        self.assertTrue(runner.called)
+        self.assertEqual(report["sandbox"]["status"], "completed")
+        self.assertIn("Speakeasy", report["sandbox"]["reason"])
+        saved = json.loads((directory / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["sandbox"]["run_id"], run_id)
+
+    def test_sandbox_is_skipped_for_non_pe(self):
+        path = self.base / "note.bin"
+        path.write_bytes(b"not an executable")
+        with patch("decompai.sandbox.emulator.run_sandbox") as runner:
+            report, _ = analyze(path, self.out, sandbox=True)
+        self.assertEqual(report["sandbox"]["status"], "skipped")
+        self.assertIn("PE x86/x64", report["sandbox"]["reason"])
+        runner.assert_not_called()
 
 
 class VersionTests(unittest.TestCase):

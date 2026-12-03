@@ -11,6 +11,7 @@ const stageNames = [
   ["strings", "Строки файла", "ASCII / UTF-16"],
   ["disassembly", "Дизассемблирование", "ASM"],
   ["ghidra", "Углублённый разбор", "Ghidra"],
+  ["sandbox", "Песочница Speakeasy", "Эмуляция"],
 ];
 const stateNames = {
   waiting: ["·", "Ожидание"], skipped: ["–", "Пропущено"],
@@ -21,6 +22,9 @@ let report = null;
 let busy = false;
 let selectedFile = null;
 let deepMode = false;
+let sandboxMode = false;
+let sandboxReady = false;
+let sandboxEventsCache = {runId: null, events: []};
 let engine = null;
 
 function element(tag, text, className) {
@@ -47,6 +51,21 @@ function usePanel(id) {
   }
 }
 for (const tab of document.querySelectorAll(".tab")) tab.onclick = () => usePanel(tab.dataset.panel);
+
+function nativePE() {
+  return ["x86", "AMD64"].includes(report?.pe?.architecture);
+}
+function updateAnalyzeButton() {
+  const sandbox = byId("sandbox-optin").checked && sandboxReady;
+  byId("deep-label").textContent = sandbox ? "Полный анализ" : "Углублённый анализ";
+  const button = byId("deep-analyze");
+  button.disabled = busy || !report || !selectedFile || !engine?.available || !nativePE();
+  button.title = !report ? "Сначала загрузите файл"
+    : !nativePE() ? "Доступно для нативных x86/x64 PE"
+    : sandbox ? "Ghidra + Speakeasy: эмулятор, не граница безопасности"
+    : "Ghidra без запуска загруженной программы";
+  byId("sandbox-note").hidden = !sandbox;
+}
 
 function showStages() {
   const rows = stageNames.map(([key, label, code]) => {
@@ -81,8 +100,12 @@ function jumpToFinding(id) {
   node.scrollIntoView({block: "center"});
 }
 function showDetection() {
+  const suffix = report?.sandbox?.status === "completed"
+    ? " Песочница Speakeasy выполнена."
+    : report?.sandbox?.status === "failed" ? " Песочница Speakeasy завершилась ошибкой."
+    : report?.route === "needs_sandbox" ? " Песочница не запускалась." : "";
   byId("notice").lastElementChild.textContent = report
-    ? report.reason + (report.route === "needs_sandbox" ? " Песочница не запускалась." : "")
+    ? report.reason + suffix
     : busy ? "Идёт статический анализ файла на этом компьютере."
            : "Файл анализируется на этом компьютере без запуска программы.";
   const matches = byId("matches");
@@ -256,11 +279,11 @@ function showHeuristic() {
     detailList(details, "Ограничения оценки", coverage.constraints);
     breakdown.append(details);
   }
-  const native = ["x86", "AMD64"].includes(report?.pe?.architecture);
-  byId("deep-analyze").disabled = busy || !report || !selectedFile || !engine?.available || !native;
-  byId("deep-analyze").title = report && !native ? "Доступно для нативных x86/x64 PE" : "Статический анализ без запуска загруженной программы";
-  byId("engine-status").textContent = busy && deepMode ? "Ghidra · анализируем код…" : engine?.available
-    ? "Ghidra " + engine.version + " · до 120 с" : engine ? "Ghidra не настроена · см. README" : "Ghidra · проверяем доступность";
+  byId("engine-status").textContent = busy && deepMode
+    ? sandboxMode ? "Ghidra + Speakeasy · анализ…" : "Ghidra · анализируем код…"
+    : engine?.available ? "Ghidra " + engine.version + " · до 120 с"
+    : engine ? "Ghidra не настроена · см. README" : "Ghidra · проверяем доступность";
+  updateAnalyzeButton();
 }
 
 function showGhidra() {
@@ -299,9 +322,124 @@ function showGhidra() {
   if (["completed", "partial"].includes(deep.status)) renderCallGraph(graphSlot, deep, report.findings);
 }
 
+function renderSandboxEvents(events, slot) {
+  slot.replaceChildren();
+  if (!events.length) return slot.append(empty("Событий в журнале нет."));
+  const counters = new Map();
+  for (const event of events) {
+    if (event.type === "api") counters.set(event.subject, (counters.get(event.subject) || 0) + 1);
+  }
+  const top = [...counters.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+  if (top.length) detailList(slot, "Частые API", top.map(([name, count]) => name + " · " + count));
+  const shown = events.slice(0, 500);
+  const scroll = element("div", undefined, "event-scroll");
+  const table = element("table", undefined, "event-table");
+  const head = element("tr");
+  for (const title of ["#", "Тип", "Действие", "Объект", "Детали"]) head.append(element("th", title));
+  const thead = element("thead");
+  thead.append(head);
+  table.append(thead);
+  const rows = element("tbody");
+  for (const event of shown) {
+    const details = event.details || {};
+    let text = "";
+    if (details.args?.length) text = details.args.map(a => (a.name || "arg") + "=" + (a.display ?? a.value ?? "?")).join(", ");
+    else if (details.path) text = details.path;
+    else if (details.return_value != null) text = "return " + details.return_value;
+    else if (Object.keys(details).length) text = JSON.stringify(details);
+    const row = element("tr");
+    row.append(element("td", String(event.seq ?? "—")), element("td", event.type || "—"),
+      element("td", event.action || "—"), element("td", event.subject || "—"),
+      element("td", text.slice(0, 300)));
+    rows.append(row);
+  }
+  table.append(rows);
+  scroll.append(table);
+  slot.append(scroll);
+  if (events.length > shown.length) {
+    slot.append(empty("Показаны первые " + shown.length + " из " + events.length + " событий. Полный журнал — в events.jsonl."));
+  }
+}
+
+async function loadSandboxEvents(runId, slot) {
+  if (sandboxEventsCache.runId !== runId) {
+    slot.append(empty("Загружаем журнал событий…"));
+    try {
+      const response = await fetch("/sandbox/" + runId + "/events.jsonl");
+      if (!response.ok) throw new Error("Не удалось загрузить журнал событий.");
+      const text = await response.text();
+      const events = [];
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        try { events.push(JSON.parse(line)); } catch { /* Ignore a truncated final line. */ }
+      }
+      sandboxEventsCache = {runId, events};
+    } catch (error) {
+      slot.replaceChildren(empty(error.message || "Журнал событий недоступен."));
+      return;
+    }
+  }
+  if (report?.sandbox?.run_id === runId) renderSandboxEvents(sandboxEventsCache.events, slot);
+}
+
+function showSandbox() {
+  const body = byId("sandbox-content");
+  body.replaceChildren();
+  const sandbox = report?.sandbox;
+  if (!report) return body.append(empty("Загрузите файл и выберите «Полный анализ» с включённой песочницей."));
+  if (!sandbox) return body.append(empty("Песочница не запускалась."));
+  body.append(element("p", sandbox.reason || "", "notice"));
+  if (sandbox.status === "skipped" || sandbox.run_id == null) return;
+  const [icon, label] = stateNames[sandbox.status] || ["!", sandbox.status || "неизвестно"];
+  const backend = sandbox.backend || {};
+  const counts = sandbox.counts || {};
+  const anti = sandbox.anti_analysis || {};
+  const values = [
+    ["Статус", icon + " " + label],
+    ["Backend", backend.name ? backend.name + " " + (backend.version || "") + " · " + (backend.mode || "emulation") : "—"],
+    ["Время эмуляции", Number(sandbox.runtime_seconds || 0).toFixed(3).replace(".", ",") + " с"],
+    ["События", String(sandbox.event_count ?? 0) + (sandbox.events_truncated ? " · обрезано" : "")],
+    ["API-вызовы", String(sandbox.api_calls ?? "—")],
+    ["Взаимодействия", String(sandbox.interaction_count ?? "—")],
+    ["Файлы / реестр / процессы / сеть", [counts.file, counts.registry, counts.process, counts.network].map(v => v ?? 0).join(" / ")],
+    ["Анти-анализ", anti.suspected ? "возможно · уверенность " + (anti.confidence || "low") : "не обнаружено"],
+  ];
+  if (sandbox.emulator?.arch) values.push(["Архитектура эмулятора", sandbox.emulator.arch]);
+  if (sandbox.isolation?.network) values.push(["Сеть", sandbox.isolation.network]);
+  const table = element("dl");
+  for (const [key, value] of values) table.append(element("dt", key), element("dd", value));
+  body.append(table);
+  if (anti.reasons?.length) detailList(body, "Причины анти-анализа", anti.reasons.map(r => r.message + (r.severity ? " · " + r.severity : "")));
+  if (anti.caveats?.length) detailList(body, "Ограничения интерпретации", anti.caveats);
+  if (anti.recommendation) body.append(empty("Рекомендация: " + anti.recommendation));
+  if (sandbox.dropped_files?.length) detailList(body, "Упавшие файлы", sandbox.dropped_files.map(f =>
+    f.path + " · " + formatSize(f.size) + " · SHA-256 " + (f.sha256 || "—") + (f.stored ? " · сохранён" : " · не сохранён")));
+  if (sandbox.warnings?.length) detailList(body, "Предупреждения", sandbox.warnings);
+  if (sandbox.errors?.length) detailList(body, "Ошибки", sandbox.errors.map(e =>
+    (e.api_name ? e.api_name + ": " : "") + (e.message || e.type || "ошибка")));
+  if (/^[a-f0-9]{32}$/.test(sandbox.run_id)) {
+    const links = element("div", undefined, "sandbox-links");
+    links.append(element("span", "Артефакты: "));
+    for (const name of ["sandbox.json", "events.jsonl", "summary.txt", "trace.json"]) {
+      const link = element("a", name);
+      link.href = "/sandbox/" + sandbox.run_id + "/" + name;
+      link.download = "";
+      links.append(link);
+    }
+    body.append(links);
+    body.append(element("h2", "События эмуляции", "panel-title"));
+    const slot = element("div");
+    body.append(slot);
+    loadSandboxEvents(sandbox.run_id, slot);
+  }
+}
+
 function updateReport(file) {
   let status = "Ожидание файла", tone = "";
-  if (busy) { status = deepMode ? "Углублённый анализ Ghidra…" : "Анализируем файл…"; tone = "busy"; }
+  if (busy) {
+    status = sandboxMode ? "Полный анализ: Ghidra + песочница…" : deepMode ? "Углублённый анализ Ghidra…" : "Анализируем файл…";
+    tone = "busy";
+  }
   if (report) {
     status = capitalize(report.verdict);
     if (report.findings.some(f => f.kind === "known_sample")) tone = "bad";
@@ -330,6 +468,7 @@ function updateReport(file) {
   showEvidence();
   showHeuristic();
   showGhidra();
+  showSandbox();
 }
 
 function showError(text) {
@@ -342,9 +481,11 @@ async function analyzeFiles(files, mode = "quick") {
   const file = files[0];
   if (file.size > 32 * 1024 * 1024) return showError("Файл превышает лимит 32 МиБ. Выберите файл меньшего размера.");
   showError("");
+  const useSandbox = mode === "deep" && byId("sandbox-optin").checked && sandboxReady;
   const previous = mode === "deep" ? report : null;
   selectedFile = file;
   deepMode = mode === "deep";
+  sandboxMode = useSandbox;
   report = null;
   busy = true;
   byId("browse").disabled = true;
@@ -357,12 +498,12 @@ async function analyzeFiles(files, mode = "quick") {
   try {
     const response = await fetch("/api/analyze", {method: "POST", headers: {
       "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name),
-      "X-Analysis-Mode": mode,
+      "X-Analysis-Mode": mode, "X-Sandbox": useSandbox ? "1" : "0",
     }, body: file});
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Ошибка анализа.");
     report = result;
-    if (mode === "deep") usePanel("ghidra-panel");
+    if (mode === "deep") usePanel(useSandbox ? "sandbox-panel" : "ghidra-panel");
   } catch (err) {
     report = previous;
     showError(err instanceof TypeError ? "Связь с локальным анализатором прервана. Повторите загрузку." : err.message);
@@ -376,6 +517,7 @@ async function analyzeFiles(files, mode = "quick") {
 }
 byId("browse").onclick = () => byId("file").click();
 byId("deep-analyze").onclick = () => { if (selectedFile) analyzeFiles([selectedFile], "deep"); };
+byId("sandbox-optin").onchange = () => updateAnalyzeButton();
 byId("file").onchange = e => {
   const files = Array.from(e.target.files);
   e.target.value = "";
@@ -400,3 +542,23 @@ updateReport();
 fetch("/api/engine").then(r => { if (!r.ok) throw new Error(); return r.json(); })
   .then(value => { engine = value; showHeuristic(); })
   .catch(() => { engine = {available: false}; showHeuristic(); });
+fetch("/api/sandbox").then(r => { if (!r.ok) throw new Error(); return r.json(); })
+  .then(value => {
+    sandboxReady = value.ready === true;
+    const option = byId("sandbox-optin");
+    option.disabled = !sandboxReady;
+    if (!sandboxReady) option.checked = false;
+    const version = value.speakeasy?.version ? " " + value.speakeasy.version : "";
+    byId("sandbox-status").textContent = sandboxReady
+      ? "Speakeasy" + version + " · эмуляция, до 30 с"
+      : value.python?.supported === false ? "Speakeasy требует Python 3.10+"
+      : "Speakeasy не установлен · optional extra";
+    byId("sandbox-status").title = (value.notes || []).join(" ");
+    updateAnalyzeButton();
+  })
+  .catch(() => {
+    sandboxReady = false;
+    byId("sandbox-optin").disabled = true;
+    byId("sandbox-status").textContent = "Speakeasy · готовность не определена";
+    updateAnalyzeButton();
+  });
