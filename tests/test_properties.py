@@ -59,6 +59,7 @@ class PropertyTests(unittest.TestCase):
 class SignatureTests(unittest.TestCase):
     def test_signature_and_modified_file(self):
         import os
+        import shutil
         import subprocess
         import sys
         from datetime import datetime, timedelta, timezone
@@ -67,9 +68,13 @@ class SignatureTests(unittest.TestCase):
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
         from decompai.static_analysis.certificates import verify_signature
-        tool = Path(sys.executable).with_name("osslsigncode")
-        if not tool.exists():
-            self.skipTest("osslsigncode not installed in venv")
+        tool = shutil.which("osslsigncode")
+        if not tool:
+            name = "osslsigncode.exe" if os.name == "nt" else "osslsigncode"
+            candidate = Path(sys.executable).with_name(name)
+            tool = str(candidate) if candidate.is_file() else None
+        if not tool:
+            self.skipTest("osslsigncode not installed")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -85,7 +90,7 @@ class SignatureTests(unittest.TestCase):
             keyfile = root / "key.pem"
             keyfile.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
             signed = root / "signed.exe"
-            subprocess.run([str(tool), "sign", "-certs", str(ca), "-key", str(keyfile),
+            subprocess.run([tool, "sign", "-certs", str(ca), "-key", str(keyfile),
                             "-in", str(EXAMPLES / "empty.exe"), "-out", str(signed)],
                            check=True, capture_output=True)
             with patch.dict(os.environ, DECOMPAI_CA_FILE=str(ca)):

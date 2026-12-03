@@ -113,7 +113,11 @@ $env:DECOMPAI_JAVA_HOME = 'C:\Tools\jdk-25'
 .\.venv\Scripts\decompai.exe analyze .\examples\empty.exe --deep
 ```
 
-Статус этого прохода указан в `ghidra.status` файла `report.json`. Для проверки подписей Authenticode можно дополнительно поместить `osslsigncode.exe` в `PATH`.
+Статус этого прохода указан в `ghidra.status` файла `report.json`. Для проверки подписей Authenticode установите `osslsigncode` и перезапустите терминал, чтобы обновился `PATH`:
+
+```powershell
+winget install --id MichalTrojnara.osslsigncode -e
+```
 
 Далее приведены команды настройки PostgreSQL и Ghidra для macOS и Linux.
 
