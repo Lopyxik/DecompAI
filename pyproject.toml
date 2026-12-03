@@ -16,11 +16,14 @@ dependencies = [
     "cryptography==46.0.3",
 ]
 
+[project.optional-dependencies]
+sandbox = ["speakeasy-emulator==2.1.0; python_version >= '3.10'"]
+
 [project.scripts]
 decompai = "decompai.cli:main"
 
 [tool.setuptools]
-packages = ["decompai"]
+packages = ["decompai", "decompai.sandbox"]
 
 [tool.setuptools.package-data]
 decompai = ["web/*.html", "web/*.css", "web/*.js", "ghidra_scripts/*.java"]
