@@ -19,8 +19,10 @@ dependencies = [
 [project.scripts]
 decompai = "decompai.cli:main"
 
-[tool.setuptools]
-packages = ["decompai"]
+[tool.setuptools.packages.find]
+include = ["decompai", "decompai.*"]
+namespaces = false
 
 [tool.setuptools.package-data]
-decompai = ["web/*.html", "web/*.css", "web/*.js", "ghidra_scripts/*.java"]
+decompai = ["web/*.html", "web/*.css", "web/*.js"]
+"decompai.ghidra" = ["scripts/*.java"]

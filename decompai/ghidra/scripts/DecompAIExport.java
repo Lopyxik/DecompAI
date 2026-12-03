@@ -19,6 +19,22 @@ public class DecompAIExport extends HeadlessScript {
     private Path output;
     private long rva(Address a) { return a.subtract(currentProgram.getImageBase()); }
     private String bounded(String s) { return s == null ? "" : s.substring(0, Math.min(s.length(), 512)); }
+    private void exportAssembly(Function f) throws Exception {
+        JsonArray assembly = new JsonArray();
+        InstructionIterator instructions = currentProgram.getListing().getInstructions(f.getBody(), true);
+        while (instructions.hasNext() && assembly.size() < 256) {
+            monitor.checkCancelled();
+            Instruction instruction = instructions.next();
+            JsonObject line = new JsonObject();
+            line.addProperty("rva", rva(instruction.getAddress()));
+            line.addProperty("asm", bounded(instruction.toString()));
+            assembly.add(line);
+        }
+        JsonObject row = records.get(rva(f.getEntryPoint()));
+        row.add("assembly", assembly);
+        row.addProperty("assembly_truncated", instructions.hasNext());
+    }
+
     private void save() throws Exception {
         Path tmp = output.resolveSibling(output.getFileName() + ".tmp");
         Files.writeString(tmp, new Gson().toJson(result), StandardCharsets.UTF_8);
@@ -94,14 +110,17 @@ public class DecompAIExport extends HeadlessScript {
         result.addProperty("unresolved_calls", unresolved);
         if (functions.size() == 0) limits.add("Функции с кодом не восстановлены.");
         if (unresolved > 0) limits.add("Часть вызовов не разрешена статически: " + unresolved + ".");
-        save(); // Preserve call evidence if the decompiler reaches its own limits.
+        save(); // Keep the call graph if the code export is interrupted.
+        List<Function> selected = candidates.subList(0, Math.min(8, candidates.size()));
+        for (Function f : selected) exportAssembly(f);
+        save(); // Preserve calls and assembly if the decompiler reaches its limit.
         DecompInterface decompiler = new DecompInterface();
         int count = 0;
         try {
             if (!decompiler.openProgram(currentProgram)) {
                 limits.add("Декомпилятор не открыл программу: " + bounded(decompiler.getLastMessage()));
             } else {
-                for (Function f : candidates.subList(0, Math.min(8, candidates.size()))) {
+                for (Function f : selected) {
                     monitor.checkCancelled();
                     JsonObject row = records.get(rva(f.getEntryPoint()));
                     DecompileResults decomp = decompiler.decompileFunction(f, 3, monitor);

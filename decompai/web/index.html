@@ -7,6 +7,7 @@
   <title>Анализ файла · DecompAI</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/app.css">
+  <script defer src="/call-graph.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -71,5 +72,36 @@
     <section id="ghidra-panel" hidden><h2 class="panel-title">Углублённый статический анализ</h2><div id="ghidra-content"></div></section>
     <footer id="exports" hidden><span>Скачать отчёт</span><a id="json-export" download><svg class="icon"><use href="#i-download"/></svg>JSON</a><a id="txt-export" download><svg class="icon"><use href="#i-download"/></svg>TXT с ASM</a></footer>
   </main>
+  <template id="call-graph-template">
+    <section class="call-graph" aria-labelledby="graph-title">
+      <header class="graph-header">
+        <h3 id="graph-title">Граф подозрительных вызовов</h3>
+        <label class="graph-picker">Функция <select aria-label="Подозрительная функция"></select></label>
+      </header>
+      <p class="graph-message" hidden></p>
+      <div class="graph-tools">
+        <span class="graph-key"><i class="suspicious"></i>Функция с признаком</span>
+        <span class="graph-key"><i class="context"></i>Связанная функция</span>
+        <span class="graph-key"><i class="api"></i>Внешний API</span>
+        <div class="graph-zoom" role="group" aria-label="Масштаб графа">
+          <button type="button" class="zoom-out" aria-label="Уменьшить масштаб">−</button>
+          <button type="button" class="zoom-fit">Вписать</button>
+          <button type="button" class="zoom-in" aria-label="Увеличить масштаб">+</button>
+        </div>
+      </div>
+      <div class="graph-viewport" tabindex="0" aria-label="Область прокрутки графа">
+        <svg class="graph-canvas" role="group" aria-label="Направленный граф вызовов">
+          <defs><marker id="call-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z"/></marker></defs>
+          <g class="graph-drawing"></g>
+        </svg>
+      </div>
+      <div class="graph-pages" hidden>
+        <button type="button" class="page-prev" aria-label="Предыдущая страница связей">←</button>
+        <span aria-live="polite"></span>
+        <button type="button" class="page-next" aria-label="Следующая страница связей">→</button>
+      </div>
+      <div class="graph-inspector" aria-live="polite"></div>
+    </section>
+  </template>
 </body>
 </html>

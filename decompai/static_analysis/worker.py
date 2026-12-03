@@ -6,10 +6,10 @@ from pathlib import Path
 import pefile
 import yara
 
-from .classifier import add_evidence, add_finding
+from ..classifier import add_evidence, add_finding
 from .disasm import CodeIndex, MAX_INSTRUCTIONS, MAX_SITES
 from .pe import InputError, extract_strings, locate, mapped_section, parse_headers, read_imports, sections_of
-from .trace import attach_trace
+from ..correlation.trace import attach_trace
 from .certificates import extract_certificates, verify_signature
 from .properties import inspect_properties
 
@@ -200,8 +200,12 @@ def inspect(path, digest, checkpoint=None, trace=None):
     return result
 
 
-if __name__ == "__main__":
+def main():
     sample, sha256, dest, *extra = sys.argv[1:]
     trace = json.loads(Path(extra[0]).read_text(encoding="utf-8")) if extra else None
     result = inspect(Path(sample), sha256, Path(dest).with_name("headers.json"), trace)
     Path(dest).write_text(json.dumps(result, ensure_ascii=True), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

@@ -3,7 +3,7 @@ Independent implementation; never executes or opens extracted content.
 """
 import base64
 import re
-from .classifier import add_evidence, add_finding
+from ..classifier import add_evidence, add_finding
 
 SOURCE = 'DecompAI context checks v1 (inspired by Glassbox)'
 DOCUMENT = re.compile(r'\.(?:pdf|docx?|xlsx?|pptx?|txt|jpg|png|zip|rar)\s*\.(?:exe|scr|com|bat|cmd|js|vbs|hta)$', re.I)

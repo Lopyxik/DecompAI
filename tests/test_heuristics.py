@@ -67,7 +67,7 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(heuristics.score(r)["score"], 50)
 
     def test_temp_event_requires_unsigned_image(self):
-        from decompai.trace import attach_trace
+        from decompai.correlation.trace import attach_trace
         r = report()
         attach_trace(r, dict(sample_sha256=r["sha256"], events=[dict(
             source="sensor", kind="image_in_temp", record_id="10")]))
@@ -76,7 +76,7 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(heuristics.score(r)["score"], 20)
 
     def test_observation_source_cannot_award_certificate_points(self):
-        from decompai.trace import attach_trace
+        from decompai.correlation.trace import attach_trace
         r = report()
         attach_trace(r, dict(sample_sha256=r["sha256"], events=[dict(
             source="certificate_blocklist", record_id="10", kind="file_change")]))
@@ -146,11 +146,91 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(heuristics.score(r), heuristics.score(copy.deepcopy(r)))
 
 
+class CallGraphTests(unittest.TestCase):
+    def test_graph_tracks_direction_sites_and_only_direct_context(self):
+        root = calls("IsDebuggerPresent", "IsDebuggerPresent", "ExitProcess")
+        # Same name at different addresses, a cycle, recursion and a target outside the export.
+        caller = calls(rva=0x2000)
+        helper = calls(rva=0x3000)
+        def internal(site, target):
+            return dict(rva=site, name="entry", target_rva=target, external=False)
+        caller["calls"] = [internal(0x2004, 0x1000), internal(0x2008, 0x3000)]
+        root["calls"].extend([internal(0x1020, 0x2000), internal(0x1028, 0x1000), internal(0x1030, 0x4000)])
+        root["calls"].append(dict(name="IsDebuggerPresent", external=True, library="other.dll", rva=0x1040))
+        r = report()
+        r["ghidra"] = dict(status="partial", functions=[caller, helper, root])
+        heuristics.add_code_findings(r)
+        graph = r["ghidra"]["call_graph"]
+        nodes = {n["id"]: n for n in graph["nodes"]}
+        self.assertEqual({n["rva"]: n["kind"] for n in nodes.values() if "rva" in n},
+                         {0x1000: "suspicious", 0x2000: "context", 0x4000: "context"})
+        self.assertEqual(nodes["fn:1000"]["finding_ids"], [r["findings"][0]["id"]])
+        supported, = (e for e in graph["edges"] if e["supports_match"])
+        api = nodes[supported["target"]]
+        self.assertEqual((api["name"], api["library"]), ("IsDebuggerPresent", "KERNEL32.DLL"))
+        other_api, = (n for n in nodes.values() if n.get("library") == "other.dll")
+        exit_api, = (n for n in nodes.values() if n["name"] == "ExitProcess")
+        self.assertEqual({(e["source"], e["target"]): e["sites"] for e in graph["edges"]}, {
+            ("fn:1000", api["id"]): [0x1000, 0x1006], ("fn:1000", "fn:1000"): [0x1028],
+            ("fn:1000", other_api["id"]): [0x1040], ("fn:1000", exit_api["id"]): [0x100c],
+            ("fn:1000", "fn:4000"): [0x1030], ("fn:2000", "fn:1000"): [0x2004],
+            ("fn:1000", "fn:2000"): [0x1020]})
+
+    def test_single_entry_file_write_and_launch_keeps_all_eight_resolved_edges(self):
+        names = ["GetSystemDirectoryW", "GetWindowsDirectoryW", "CreateFileW", "WriteFile",
+                 "CloseHandle", "wsprintfW", "CreateProcessW", "ExitProcess"]
+        fn = calls(*names)
+        fn["calls"][5]["library"] = "USER32.DLL"
+        r = report()
+        r["ghidra"] = dict(status="completed", function_count=9, functions=[fn])
+        heuristics.add_code_findings(r)
+        graph = r["ghidra"]["call_graph"]
+        nodes = {n["id"]: n for n in graph["nodes"]}
+        self.assertEqual(graph["mode"], "focused")
+        self.assertEqual((nodes["fn:1000"]["kind"], len(nodes), len(graph["edges"])), ("suspicious", 9, 8))
+        self.assertTrue(nodes["fn:1000"]["reason"])
+        self.assertEqual({nodes[e["target"]]["name"]: e["sites"] for e in graph["edges"] if e["supports_match"]},
+                         {name: [fn["calls"][names.index(name)]["rva"]] for name in ("CreateFileW", "WriteFile", "CreateProcessW")})
+        self.assertEqual(heuristics.score(r)["score"], 0)
+
+    def test_resolved_context_does_not_promote_split_or_unrelated_calls(self):
+        a = calls("CreateFileW", "WriteFile", "CreateProcessW")
+        a["calls"][-1]["library"] = "other.dll"
+        b = calls("CreateProcessW", rva=0x2000)
+        r = report()
+        r["ghidra"] = dict(status="partial", functions=[a, b])
+        heuristics.add_code_findings(r)
+        graph = r["ghidra"]["call_graph"]
+        self.assertEqual(graph["mode"], "resolved")
+        self.assertEqual(len(graph["edges"]), 4)
+        self.assertFalse(any(n["kind"] == "suspicious" for n in graph["nodes"]))
+        self.assertFalse(any(e["supports_match"] for e in graph["edges"]))
+
+    def test_no_resolved_calls_has_no_edges_even_with_imports_and_a_hash_hit(self):
+        r = report()
+        r["pe"]["imports"] = [{"dll": "KERNEL32.DLL", "name": "CreateProcessW"}]
+        add_finding(r, "DATABASE_SHA256", "known_sample", "hash", [])
+        r["ghidra"] = dict(status="partial", unresolved_calls=2, functions=[calls()])
+        heuristics.add_code_findings(r)
+        self.assertEqual(r["ghidra"]["call_graph"], dict(mode="resolved", nodes=[], edges=[]))
+
+    def test_graph_includes_matches_beyond_finding_evidence_preview(self):
+        r = report()
+        functions = [calls("IsDebuggerPresent", rva=i * 0x100) for i in range(10)]
+        r["ghidra"] = dict(status="completed", functions=functions)
+        heuristics.add_code_findings(r)
+        self.assertEqual(len(r["evidence"]), 8)
+        graph = r["ghidra"]["call_graph"]
+        self.assertEqual(len([n for n in graph["nodes"] if n["kind"] == "api"]), 1)
+        self.assertEqual(len(graph["edges"]), 10)
+
+
 class GhidraFailureTests(unittest.TestCase):
     def test_unavailable_preserves_quick_report_and_exports_rating(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"DECOMPAI_DB_CONFIG": "", "DECOMPAI_GHIDRA_HOME": ""}):
             r, out = analyze(ROOT / "examples/pid-x86.exe", Path(tmp), deep=True)
             self.assertEqual(r["ghidra"]["status"], "unavailable")
+            self.assertNotIn("call_graph", r["ghidra"])
             self.assertEqual(r["stages"]["disassembly"], "completed")
             self.assertEqual(r, json.loads((out / "report.json").read_text()))
             self.assertIn("Эвристический рейтинг", (out / "findings.txt").read_text())
@@ -241,6 +321,13 @@ class GhidraIntegrationTests(unittest.TestCase):
             finding = next(f for f in r["findings"] if f["rule"] == "GHIDRA_ANTI_DEBUG")
             ev = next(e for e in r["evidence"] if e["id"] in finding["evidence_ids"])
             self.assertEqual(ev["rva"], 0x1000)
+            graph = r["ghidra"]["call_graph"]
+            matched, = (n for n in graph["nodes"] if n["kind"] == "suspicious")
+            edge, = (e for e in graph["edges"] if e["supports_match"])
+            api, = (n for n in graph["nodes"] if n["id"] == edge["target"])
+            self.assertIn(finding["id"], matched["finding_ids"])
+            self.assertEqual(api["name"], "IsDebuggerPresent")
+            self.assertEqual((edge["source"], edge["sites"]), (matched["id"], [ev["rva"]]))
             self.assertEqual(r["verdict"], "требует проверки")
 
     def test_real_native_x86_and_x64_calls_and_decompilation(self):
@@ -255,4 +342,12 @@ class GhidraIntegrationTests(unittest.TestCase):
                     self.assertTrue(any("GetCurrentProcessId" in f.get("decompiled", "") for f in deep["functions"]))
                     call = next(c for f in deep["functions"] for c in f["calls"] if c["name"] == "GetCurrentProcessId")
                     self.assertTrue(call["external"])
+                    fn = next(f for f in deep["functions"] if call in f["calls"])
+                    listing = {line["rva"]: line["asm"] for line in fn["assembly"]}
+                    self.assertIn("CALL", listing[call["rva"]].upper())
+                    self.assertFalse(fn["assembly_truncated"])
                     self.assertEqual(r["heuristic"]["score"], 0)
+                    graph = deep["call_graph"]
+                    self.assertEqual(graph["mode"], "resolved")
+                    self.assertFalse(any(n["kind"] == "suspicious" for n in graph["nodes"]))
+                    self.assertTrue(any(call["rva"] in edge["sites"] for edge in graph["edges"]))

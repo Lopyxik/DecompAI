@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from decompai.cli import MAX_BYTES, analyze
 from decompai.classifier import BEHAVIOR_RULES, add_behavior_findings, classify, decide
-from decompai.worker import inspect
+from decompai.static_analysis.worker import inspect
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -76,7 +76,7 @@ class StaticTests(unittest.TestCase):
         self.assertTrue((directory / "report.json").is_file())
 
     def test_failed_and_missing_input_returns_report(self):
-        with patch("decompai.cli.WORKER_SECONDS", 0):
+        with patch("decompai.static_analysis.supervisor.WORKER_SECONDS", 0):
             report, _ = analyze(EXAMPLES / "empty.exe", self.out)
         self.assertEqual(report["stages"]["static"], "failed")
         self.assertEqual(report["verdict"], "недостаточно данных")

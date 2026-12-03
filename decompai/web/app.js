@@ -263,22 +263,33 @@ function showGhidra() {
   if (!deep) return body.append(empty("Загрузите файл и выберите «Углублённый анализ». Здесь появятся функции, вызовы и псевдокод."));
   body.append(element("p", deep.reason, "notice"));
   if (deep.function_count != null) {
-    body.append(empty("Функций, включая внешние: " + deep.function_count + " · разобрано: " + deep.exported_functions
-      + " · декомпилировано: " + (deep.decompiled_functions || 0) + " · неразрешённых вызовов: " + deep.unresolved_calls));
+    body.append(empty("Всего функций с учётом внешних: " + deep.function_count + " · разобрано функций в файле: " + deep.exported_functions
+      + " · декомпилировано: " + (deep.decompiled_functions || 0) + " · разрешённых ссылок вызова: " + (deep.call_count ?? "—")
+      + " · неразрешённых вызовов: " + deep.unresolved_calls));
     body.append(empty("Псевдокод восстановлен из машинного кода. Ссылки вызовов не доказывают выполнение и значения аргументов."));
   }
   detailList(body, "Ограничения Ghidra", deep.limits || []);
   if (deep.log_tail) detailList(body, "Протокол ошибки Ghidra", [deep.log_tail]);
+  const graphSlot = element("div");
+  body.append(graphSlot);
   for (const fn of deep.functions || []) {
     const card = element("details", undefined, "finding");
+    card.id = "ghidra-fn-" + fn.rva;
     card.append(element("summary", fn.name + " · RVA " + hex(fn.rva) + " · " + fn.calls.length + " ссылок вызовов"));
     const content = element("div", undefined, "finding-body");
     detailList(content, "Вызовы", fn.calls.map(c => hex(c.rva) + " → " + (c.library ? c.library + "!" : "") + c.name));
+    if (fn.assembly?.length) {
+      const listing = element("details", undefined, "detail-group");
+      listing.append(element("summary", fn.assembly_truncated ? "ASM · первые 256 инструкций" : "ASM"),
+        element("pre", fn.assembly.map(line => hex(line.rva) + "  " + line.asm).join("\n")));
+      content.append(listing);
+    }
     if (fn.decompiled) content.append(element("pre", fn.decompiled));
     else content.append(empty(fn.decompile_error || "Функция не вошла в выборку декомпиляции (до 8 функций)."));
     card.append(content);
     body.append(card);
   }
+  if (["completed", "partial"].includes(deep.status)) renderCallGraph(graphSlot, deep, report.findings);
 }
 
 function updateReport(file) {
@@ -344,6 +355,7 @@ async function analyzeFiles(files, mode = "quick") {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Ошибка анализа.");
     report = result;
+    if (mode === "deep") usePanel("ghidra-panel");
   } catch (err) {
     report = previous;
     showError(err instanceof TypeError ? "Связь с локальным анализатором прервана. Повторите загрузку." : err.message);

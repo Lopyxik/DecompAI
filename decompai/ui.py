@@ -8,13 +8,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from .cli import MAX_BYTES, analyze
+from .pipeline import analyze
+from .static_analysis.supervisor import MAX_BYTES
 from .ghidra import availability
 
 WEB = Path(__file__).with_name("web")
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/app.css": ("app.css", "text/css"),
+    "/call-graph.js": ("call-graph.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
 }
 DOWNLOAD = re.compile(r"/reports/([a-f0-9]{32})/(report\.json|findings\.txt)")

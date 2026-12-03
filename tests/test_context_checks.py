@@ -1,6 +1,6 @@
 import base64
 import unittest
-from decompai.context_checks import inspect
+from decompai.static_analysis.context_checks import inspect
 
 class ContextTests(unittest.TestCase):
     def report(self, text='', name='file.exe'):
