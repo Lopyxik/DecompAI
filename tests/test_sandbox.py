@@ -13,7 +13,7 @@ from decompai.sandbox.emulator import check_environment, run_sandbox
 from decompai.sandbox.normalize import build_trace, normalize_report
 from decompai.sandbox.report import read_sandbox_report
 from decompai.sandbox.worker import extract_dropped
-from decompai.trace import read_trace
+from decompai.correlation.trace import read_trace
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 HASH = "a" * 64

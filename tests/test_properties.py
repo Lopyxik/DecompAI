@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from decompai.cli import analyze
-from decompai.properties import indicators
+from decompai.static_analysis.properties import indicators
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -66,7 +66,7 @@ class SignatureTests(unittest.TestCase):
         from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
-        from decompai.certificates import verify_signature
+        from decompai.static_analysis.certificates import verify_signature
         tool = Path(sys.executable).with_name("osslsigncode")
         if not tool.exists():
             self.skipTest("osslsigncode not installed in venv")

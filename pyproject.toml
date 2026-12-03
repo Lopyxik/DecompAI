@@ -22,8 +22,10 @@ sandbox = ["speakeasy-emulator==2.1.0; python_version >= '3.10'"]
 [project.scripts]
 decompai = "decompai.cli:main"
 
-[tool.setuptools]
-packages = ["decompai", "decompai.sandbox"]
+[tool.setuptools.packages.find]
+include = ["decompai", "decompai.*"]
+namespaces = false
 
 [tool.setuptools.package-data]
-decompai = ["web/*.html", "web/*.css", "web/*.js", "ghidra_scripts/*.java"]
+decompai = ["web/*.html", "web/*.css", "web/*.js"]
+"decompai.ghidra" = ["scripts/*.java"]

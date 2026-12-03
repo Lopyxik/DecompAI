@@ -10,7 +10,7 @@ from unittest.mock import patch
 import capstone
 
 from decompai.cli import analyze
-from decompai.disasm import decode, function_bounds
+from decompai.static_analysis.disasm import decode, function_bounds
 from collections import Counter
 
 FIXTURE = Path(__file__).resolve().parents[1] / "examples" / "pid-x86.exe"

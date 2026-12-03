@@ -15,12 +15,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs7
 from cryptography.x509.oid import NameOID
+import psycopg
 from psycopg import sql
 
 from decompai import database, heuristics
-from decompai.cli import analyze
-from decompai.certificates import extract_certificates
-from decompai.properties import inspect_properties
+from decompai.pipeline import analyze
+from decompai.static_analysis.certificates import extract_certificates
+from decompai.static_analysis.properties import inspect_properties
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples/empty.exe"
 
@@ -215,7 +216,7 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.scan(EXAMPLE.read_bytes())["verdict"], "найдены признаки угрозы")
 
     def test_failed_registration_rolls_back_analysis(self):
-        with patch.object(database, "register_heuristic_hash", side_effect=database.psycopg.OperationalError):
+        with patch.object(database.analysis, "register_heuristic_hash", side_effect=psycopg.OperationalError):
             report = self.scan(EXAMPLE.read_bytes())
         self.assertEqual(report["database"]["storage"], "failed")
         self.assertEqual(report["database"]["hash_registration"]["status"], "failed")
@@ -245,7 +246,7 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(report["stages"]["certificate_lookup"], "completed")
 
     def test_database_failure_is_visible(self):
-        with patch("decompai.database.connect", side_effect=database.psycopg.OperationalError):
+        with patch("decompai.database.analysis.connect", side_effect=psycopg.OperationalError):
             report = self.scan(EXAMPLE.read_bytes())
         self.assertEqual(report["database"]["storage"], "failed")
         self.assertEqual(report["stages"]["database_hash"], "failed")

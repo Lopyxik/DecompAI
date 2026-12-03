@@ -1,7 +1,7 @@
 """Versioned, additive triage score. Points are not a probability of malware."""
 import re
 
-from .classifier import add_evidence, add_finding
+from .call_graph import CALL_GROUPS, CALL_LABELS, annotate
 
 VERSION = "3"
 # Normalized Windows sensor records supplied via --trace, scoped to sample_sha256.
@@ -37,22 +37,7 @@ LABELS = {
     "packed_code": "Высокая энтропия исполняемой секции",
     "yara": "Совпадения специализированных YARA-правил",
     "certificate": "Сертификат из блок-листа CSCB",
-    "injection": "Вызовы API удалённой памяти и запуска потока в одной функции",
-    "memory_loader": "Выделение памяти, изменение защиты и разрешение API в одной функции",
-    "crypto_files": "Файловые операции и шифрование в одной функции",
-    "anti_debug": "Вызов API проверки отладчика",
-}
-# All groups must occur in the same function. This does not establish argument
-# values, execution order, reachability, or malicious intent.
-CALL_GROUPS = {
-    "injection": ({"WriteProcessMemory", "NtWriteVirtualMemory"},
-                  {"CreateRemoteThread", "CreateRemoteThreadEx", "NtCreateThreadEx", "RtlCreateUserThread"}),
-    "memory_loader": ({"VirtualAlloc", "VirtualAllocEx", "NtAllocateVirtualMemory"},
-                      {"VirtualProtect", "VirtualProtectEx", "NtProtectVirtualMemory"},
-                      {"GetProcAddress", "LdrGetProcedureAddress"}),
-    "crypto_files": ({"CryptEncrypt", "BCryptEncrypt"}, {"WriteFile", "NtWriteFile"},
-                     {"FindFirstFileA", "FindFirstFileW", "FindFirstFileExA", "FindFirstFileExW"}),
-    "anti_debug": ({"IsDebuggerPresent", "CheckRemoteDebuggerPresent"},),
+    **CALL_LABELS,
 }
 STAGES = {
     "context": "Имя и команды в содержимом",
@@ -61,38 +46,9 @@ STAGES = {
 }
 
 
-def api_name(value):
-    return re.sub(r"@\d+$", "", value.rsplit("!", 1)[-1]).lstrip("_")
-
-
 def add_code_findings(report):
-    """Consume only statically resolved external call sites exported by Ghidra."""
-    deep = report.get("ghidra", {})
-    if deep.get("status") not in ("completed", "partial"):
-        return
-    grouped = {key: [] for key in CALL_GROUPS}
-    for function in deep.get("functions", []):
-        calls = [c for c in function.get("calls", []) if c.get("external") and (
-            c.get("library", "").lower() in ("kernel32.dll", "kernelbase.dll", "ntdll.dll", "advapi32.dll", "bcrypt.dll")
-            or c.get("library", "").lower().startswith("api-ms-win-"))]
-        names = {api_name(c["name"]) for c in calls}
-        for key, groups in CALL_GROUPS.items():
-            if all(names & group for group in groups):
-                selected = [c for c in calls if api_name(c["name"]) in set.union(*groups)]
-                grouped[key].append((function, selected))
-    for key, matches in grouped.items():
-        if not matches:
-            continue
-        refs = []
-        for function, calls in matches[:8]:
-            for call in calls[:12]:
-                refs.append(add_evidence(report, "ghidra", function["name"] + ": вызов " + call["name"],
-                    type="instruction", rva=call["rva"], function_rva=function["rva"],
-                    asm_reason="Статически разрешённая ссылка Ghidra. Выполнение и аргументы не подтверждены."))
-        add_finding(report, "GHIDRA_" + key.upper(), "heuristic", LABELS[key]
-                    + ". Возможны легитимные применения; выполнение не наблюдалось.", refs,
-                    source="Ghidra / DecompAI heuristics v" + VERSION, heuristic_bucket=key,
-                    matched_functions=len(matches), scope="static-code")
+    """Compatibility entry point for analysis of resolved Ghidra calls."""
+    annotate(report, version=VERSION)
 
 
 def score(report):

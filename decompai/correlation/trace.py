@@ -4,7 +4,7 @@ import os
 import re
 import stat
 
-from .classifier import BEHAVIORS, add_evidence, add_finding
+from ..classifier import BEHAVIORS, add_evidence, add_finding
 
 MAX_TRACE_BYTES = 256 * 1024
 MAX_EVENTS = 128

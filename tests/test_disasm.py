@@ -11,9 +11,9 @@ from unittest.mock import patch
 import yara
 
 from decompai.cli import analyze
-from decompai.disasm import CodeIndex
-from decompai.pe import locate, mapped_section
-from decompai.worker import inspect
+from decompai.static_analysis.disasm import CodeIndex
+from decompai.static_analysis.pe import locate, mapped_section
+from decompai.static_analysis.worker import inspect
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -82,7 +82,7 @@ class AddressTests(unittest.TestCase):
         self.assertFalse(index.signature_sites(dict(rva=0x1003, length=2))[0])
         loop = synthetic(bytes.fromhex("e2 02 c3 cc 90 c3"))
         self.assertIn(0x1004, loop.instructions)
-        with patch("decompai.disasm.MAX_INSTRUCTIONS", 2):
+        with patch("decompai.static_analysis.disasm.MAX_INSTRUCTIONS", 2):
             short = synthetic(b"\x90"*8)
         self.assertEqual(len(short.instructions), 2)
         self.assertEqual(short.gaps["instruction_limit"], 1)

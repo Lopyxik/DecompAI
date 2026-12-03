@@ -57,10 +57,10 @@ class FeedTests(unittest.TestCase):
     def test_api_status_and_shape(self):
         for payload in [dict(query_status="no_api_key"), {}, [],
                         dict(query_status="ok", data={}), dict(query_status="ok", data=[None])]:
-            with self.subTest(payload=payload), patch.object(feeds, "download", return_value=response(payload)):
+            with self.subTest(payload=payload), patch.object(feeds.sources, "download", return_value=response(payload)):
                 with self.assertRaises(feeds.UpdateError):
                     feeds.bazaar("test-key", "recent_detections")
-        with patch.object(feeds, "download", return_value=response(dict(query_status="no_results"))):
+        with patch.object(feeds.sources, "download", return_value=response(dict(query_status="no_results"))):
             self.assertEqual(feeds.bazaar("test-key", "recent_detections"), [])
             with self.assertRaises(feeds.UpdateError):
                 feeds.bazaar("test-key", "get_cscb")
@@ -88,7 +88,7 @@ class FeedTests(unittest.TestCase):
         for asset in [dict(name="core.zip"), dict(name=feeds.ASSET,
             browser_download_url="https://github.com/YARAHQ/yara-forge/releases/download/v/full.zip",
             digest="sha256:wrong")]:
-            with tempfile.TemporaryDirectory() as tmp, patch.object(feeds, "download", side_effect=[
+            with tempfile.TemporaryDirectory() as tmp, patch.object(feeds.sources, "download", side_effect=[
                     response(dict(tag_name="v", assets=[asset])), archive()]):
                 with self.assertRaises(feeds.UpdateError):
                     feeds.fetch_yara(Path(tmp))
@@ -99,7 +99,7 @@ class FeedTests(unittest.TestCase):
             feeds.SafeRedirect().redirect_request(request, None, 302, "", {}, "https://example.com/")
         with self.assertRaises(feeds.UpdateError):
             feeds.download(feeds.RELEASE, key="private")
-        with patch.object(feeds, "build_opener") as opener, patch.object(feeds.time, "sleep"):
+        with patch.object(feeds.sources, "build_opener") as opener, patch.object(feeds.sources.time, "sleep"):
             opener.return_value.open.side_effect = URLError("private")
             with self.assertRaisesRegex(feeds.UpdateError, "3 попыток") as error:
                 feeds.download(feeds.API, key="private", fields=dict(query="get_cscb"))
@@ -108,7 +108,7 @@ class FeedTests(unittest.TestCase):
             sent = opener.return_value.open.call_args[0][0]
             self.assertEqual(sent.get_header("Auth-key"), "private")
             self.assertEqual(sent.data, b"query=get_cscb")
-        with patch.object(feeds, "build_opener") as opener:
+        with patch.object(feeds.sources, "build_opener") as opener:
             opener.return_value.open.side_effect = HTTPError(feeds.API, 401, "private", {}, io.BytesIO())
             with self.assertRaisesRegex(feeds.UpdateError, "HTTP 401"):
                 feeds.download(feeds.API, key="private")
@@ -135,7 +135,7 @@ class FeedDatabaseTests(unittest.TestCase):
     drop_database = fixtures.DatabaseTests.drop_database
 
     def run_update(self, **kwargs):
-        with patch.object(feeds, "download", side_effect=fixture_download), \
+        with patch.object(feeds.sources, "download", side_effect=fixture_download), \
              patch.object(feeds, "configuration", return_value="test-key"):
             return feeds.update(self.config, **kwargs)
 
@@ -153,7 +153,7 @@ class FeedDatabaseTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM known_hashes").fetchone()["n"], 1)
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM yara_sources").fetchone()["n"], 2)
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM indicator_updates").fetchone()["n"], 3)
-        with patch.object(feeds, "download", side_effect=AssertionError("analysis must be offline")):
+        with patch.object(feeds.sources, "download", side_effect=AssertionError("analysis must be offline")):
             report, _ = analyze(fixtures.EXAMPLE, self.root / "out")
         self.assertEqual(report["database"]["known_sample"]["signature"], "FixtureFamily")
         self.assertEqual(report["families"][0]["name"], "FixtureFamily")
@@ -169,7 +169,7 @@ class FeedDatabaseTests(unittest.TestCase):
     def test_all_sources_rollback_on_invalid_certificate(self):
         before = self.snapshot()
         with patch.object(feeds, "configuration", return_value="test-key"), \
-             patch.object(feeds, "download", side_effect=fixture_download), \
+             patch.object(feeds.sources, "download", side_effect=fixture_download), \
              patch.object(feeds, "bazaar", side_effect=[[DETECTION], [dict(CERT, thumbprint="invalid")]]):
             with self.assertRaises(feeds.UpdateError):
                 feeds.update(self.config)

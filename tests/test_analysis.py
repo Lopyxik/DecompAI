@@ -8,9 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from decompai import __version__
-from decompai.cli import MAX_BYTES, analyze, dependency_versions
 from decompai.classifier import BEHAVIOR_RULES, add_behavior_findings, classify, decide
-from decompai.worker import inspect
+from decompai.pipeline import analyze, dependency_versions
+from decompai.static_analysis.supervisor import MAX_BYTES
+from decompai.static_analysis.worker import inspect
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -82,7 +83,7 @@ class StaticTests(unittest.TestCase):
         self.assertTrue((directory / "report.json").is_file())
 
     def test_failed_and_missing_input_returns_report(self):
-        with patch("decompai.cli.WORKER_SECONDS", 0):
+        with patch("decompai.static_analysis.supervisor.WORKER_SECONDS", 0):
             report, _ = analyze(EXAMPLES / "empty.exe", self.out)
         self.assertEqual(report["stages"]["static"], "failed")
         self.assertEqual(report["verdict"], "недостаточно данных")
@@ -100,7 +101,7 @@ class StaticTests(unittest.TestCase):
 
 class VersionTests(unittest.TestCase):
     def test_source_checkout_falls_back_to_package_version(self):
-        with patch("decompai.cli.version", side_effect=PackageNotFoundError("decompai")):
+        with patch("decompai.pipeline.version", side_effect=PackageNotFoundError("decompai")):
             versions = dependency_versions()
         self.assertEqual(versions["decompai"], __version__)
         self.assertEqual(set(versions), {"decompai", "pefile", "yara-python", "capstone"})
