@@ -6,6 +6,7 @@ from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .backend import SandboxOptions, as_int, clean_text
+from .describe import annotate_events
 
 EVENT_TYPES = {
     "api": ("api", "call"),
@@ -135,6 +136,7 @@ def _details(ev: Dict[str, Any], data: Dict[str, Any]) -> Dict[str, Any]:
         "handle", "size", "value_name", "permissions", "base", "proto", "server",
         "port", "method", "type", "exception_code", "address", "instruction",
         "pc_module", "pc_offset", "command_line", "path", "name", "sha256",
+        "query", "response", "url",
     ):
         value = ev.get(key)
         if value is not None:
@@ -366,11 +368,11 @@ def _unique(events: List[Dict[str, Any]], types: Tuple[str, ...],
             continue
         if actions and ev.get("action") not in actions:
             continue
-        subject = ev.get("subject")
-        if not subject or subject in seen:
+        text = ev.get("description") or ev.get("subject")
+        if not text or text in seen:
             continue
-        seen.add(subject)
-        values.append(subject)
+        seen.add(text)
+        values.append(text)
         if len(values) >= limit:
             break
     return values
@@ -407,7 +409,8 @@ def build_summary(sandbox: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
     if apis:
         lines.append("Частые API:")
         lines.extend("  %s — %d" % (_text(name, 120), count) for name, count in apis)
-    files = _unique(events, ("file",), ("create", "write", "delete", "drop"))
+    files = _unique(events, ("file",),
+                    ("create", "write", "delete", "drop", "directory_create", "directory_delete"))
     if files:
         lines.append("Файловые изменения:")
         lines.extend("  " + _text(item, 200) for item in files)
@@ -620,6 +623,7 @@ def normalize_report(report: Dict[str, Any], options: SandboxOptions, *,
                 "stored_name": item.get("stored_name"),
             },
         })
+    annotate_events(events)
     counts = _counts(events)
     api_calls = _api_calls(report)
     if not api_calls:

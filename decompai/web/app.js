@@ -322,6 +322,162 @@ function showGhidra() {
   if (["completed", "partial"].includes(deep.status)) renderCallGraph(graphSlot, deep, report.findings);
 }
 
+const SANDBOX_FILTERS = [
+  ["notable", "Значимые действия"],
+  ["all", "Все"],
+  ["file", "Файлы"],
+  ["registry", "Реестр"],
+  ["process", "Процессы"],
+  ["network", "Сеть"],
+  ["api", "API"],
+  ["error", "Ошибки"],
+];
+const SANDBOX_CATEGORIES = {
+  api: "API", file: "Файл", registry: "Реестр", process: "Процесс",
+  network: "Сеть", thread: "Поток", memory: "Память", module: "Модуль",
+  exception: "Исключение", error: "Ошибка",
+};
+const LEGACY_LOW_VALUE_APIS = new Set([
+  "beginpaint", "charnext", "charprev", "createfont", "defwindowproc", "deleteobject",
+  "dispatchmessage", "endpaint", "findresource", "formatmessage", "freeresource",
+  "getcommandline", "getcurrentprocess", "getcurrentprocessid", "getcurrentthreadid",
+  "getdiskfreespace", "getdrivetype", "getfileattributes", "getlasterror",
+  "getmodulehandle", "getobject", "getstartupinfo", "getstockobject", "getsystemmetrics",
+  "getsystemtime", "getsystemtimeasfiletime", "getwindowlong", "initcommoncontrols",
+  "loadresource", "localalloc", "localfree", "lockresource", "lstrcmp", "lstrcpy",
+  "lstrlen", "muldiv", "registerclassex", "selectobject", "setlasterror", "showwindow",
+  "sizeofresource", "updatewindow", "adjustwindowrect", "wsprintf",
+  "getkeystate", "getasynckeystate", "sleep", "ntdelayexecution", "gettickcount",
+  "queryperformancecounter",
+]);
+
+function sandboxCategory(event) {
+  return SANDBOX_CATEGORIES[event.type] || event.type || "Событие";
+}
+
+function sandboxApiKey(event) {
+  const name = String(event.subject || "").split(".").pop().toLowerCase();
+  return name.length > 1 && (name.endsWith("a") || name.endsWith("w")) ? name.slice(0, -1) : name;
+}
+
+function sandboxNotable(event) {
+  if (event.notable !== undefined) return event.notable !== false;
+  if (event.type !== "api") return true;
+  return !LEGACY_LOW_VALUE_APIS.has(sandboxApiKey(event));
+}
+
+function sandboxLegacyDescription(event) {
+  const details = event.details || {};
+  const subject = event.subject || "";
+  const path = details.path || subject;
+  const actions = {
+    directory_create: ["Создал папку", path],
+    directory_delete: ["Удалил папку", path],
+    create: ["Создал файл", path],
+    open: ["Открыл файл", path],
+    write: ["Записал файл", path],
+    read: ["Прочитал файл", path],
+    delete: ["Удалил файл", path],
+    drop: ["Извлёк файл", path],
+  };
+  if (event.type === "file" && actions[event.action]) {
+    const [verb, target] = actions[event.action];
+    return verb + (target ? ": " + target : "");
+  }
+  if (event.type === "process" && event.action === "create") {
+    return "Запустил процесс" + (details.command_line || path ? ": " + (details.command_line || path) : "");
+  }
+  if (event.type === "registry") {
+    const labels = {
+      create_key: "Создал раздел реестра", open_key: "Открыл раздел реестра",
+      read_value: "Прочитал значение реестра", write_value: "Записал значение реестра",
+      delete_key: "Удалил раздел реестра", delete_value: "Удалил значение реестра",
+      list_subkeys: "Прочитал подразделы реестра",
+    };
+    const target = [path, details.value_name].filter(Boolean).join("\\");
+    return (labels[event.action] || "Обращение к реестру") + (target ? ": " + target : "");
+  }
+  if (event.type === "network") {
+    if (event.action === "dns") {
+      return "Запросил DNS" + (details.query || path ? ": " + (details.query || path) : "")
+        + (details.response ? " → " + details.response : "");
+    }
+    return "Сетевое обращение" + (subject ? ": " + subject : "");
+  }
+  if (event.type === "module") return "Загрузил модуль" + (subject ? ": " + subject : "");
+  if (event.type === "thread") return event.action === "inject" ? "Внедрил поток в процесс" : "Создал поток";
+  if (event.type === "memory") {
+    const labels = {alloc: "Выделил память", write: "Записал данные в память", read: "Прочитал данные из памяти",
+      protect: "Изменил защиту памяти", free: "Освободил память"};
+    const size = details.size != null ? details.size + " байт" : "";
+    return (labels[event.action] || "Операция с памятью") + (size ? ": " + size : "");
+  }
+  if (event.type === "error") {
+    return "Ошибка" + (details.message ? ": " + details.message : subject ? ": " + subject : "");
+  }
+  if (event.type === "api") {
+    const args = Array.isArray(details.args)
+      ? details.args.slice(0, 2).map(a => (a.name || "arg") + "=" + (a.display ?? a.value ?? "?")).join(", ")
+      : "";
+    return "Вызвал " + (subject || "API") + (args ? " (" + args + ")" : "");
+  }
+  return [event.type || "Событие", event.action, subject].filter(Boolean).join(": ");
+}
+
+function sandboxDescription(event) {
+  if (typeof event.description === "string" && event.description.trim()) return event.description;
+  return sandboxLegacyDescription(event);
+}
+
+function sandboxCanonicalAction(text) {
+  let value = String(text || "").trim();
+  value = value.split(" → ")[0].trim();
+  value = value.replace(/\s+\((?:[^()]*?(?:CREATE_|GENERIC_|OPEN_|TRUNCATE_|запись|чтение)[^()]*)\)\s*$/, "").trim();
+  return value;
+}
+
+function sandboxDetailsText(event) {
+  const details = event.details || {};
+  const parts = [];
+  if (event.type === "api" && Array.isArray(details.args) && details.args.length) {
+    parts.push(details.args.map(a => (a.name || "arg") + "=" + (a.display ?? a.value ?? "?")).join(", "));
+  } else {
+    for (const key of ["path", "command_line", "value_name", "query", "response", "server",
+      "method", "proto", "open_flags", "access_flags", "size", "sha256", "stored_name",
+      "message", "api_name", "limit"]) {
+      const value = details[key];
+      if (value == null || value === "") continue;
+      parts.push(key + "=" + (Array.isArray(value) ? value.join(", ") : String(value)));
+    }
+  }
+  if (details.return_value != null) parts.push("return=" + details.return_value);
+  if (!parts.length && Object.keys(details).length) parts.push(JSON.stringify(details));
+  return parts.join(" · ").slice(0, 300);
+}
+
+function sandboxKeyActions(events) {
+  const selected = new Map();
+  const order = [];
+  for (const event of events) {
+    let key = false;
+    if (["file", "registry", "process", "network", "error"].includes(event.type)) key = true;
+    else if (event.type === "thread" && event.action === "inject") key = true;
+    else if (event.type === "api" && event.notable !== false) {
+      key = /^(Запустил процесс|Открыл приложение|Создал службу|Проверил наличие отладчика|Открыл URL|Запросил DNS|Зашифровал|Расшифровал|Внедрил поток|Создал поток в чужом процессе)/.test(sandboxDescription(event));
+    }
+    if (!key) continue;
+    const action = sandboxCanonicalAction(sandboxDescription(event));
+    if (!action) continue;
+    if (!selected.has(action)) {
+      selected.set(action, event);
+      order.push(action);
+    } else if (selected.get(action).type === "api" && event.type !== "api") {
+      selected.set(action, event);
+    }
+  }
+  return order.slice(0, 12).map(action => selected.get(action));
+}
+
 function renderSandboxEvents(events, slot) {
   slot.replaceChildren();
   if (!events.length) return slot.append(empty("Событий в журнале нет."));
@@ -331,34 +487,106 @@ function renderSandboxEvents(events, slot) {
   }
   const top = [...counters.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
   if (top.length) detailList(slot, "Частые API", top.map(([name, count]) => name + " · " + count));
-  const shown = events.slice(0, 500);
-  const scroll = element("div", undefined, "event-scroll");
-  const table = element("table", undefined, "event-table");
-  const head = element("tr");
-  for (const title of ["#", "Тип", "Действие", "Объект", "Детали"]) head.append(element("th", title));
-  const thead = element("thead");
-  thead.append(head);
-  table.append(thead);
-  const rows = element("tbody");
-  for (const event of shown) {
-    const details = event.details || {};
-    let text = "";
-    if (details.args?.length) text = details.args.map(a => (a.name || "arg") + "=" + (a.display ?? a.value ?? "?")).join(", ");
-    else if (details.path) text = details.path;
-    else if (details.return_value != null) text = "return " + details.return_value;
-    else if (Object.keys(details).length) text = JSON.stringify(details);
-    const row = element("tr");
-    row.append(element("td", String(event.seq ?? "—")), element("td", event.type || "—"),
-      element("td", event.action || "—"), element("td", event.subject || "—"),
-      element("td", text.slice(0, 300)));
-    rows.append(row);
+
+  const keyActions = sandboxKeyActions(events);
+  if (keyActions.length) {
+    const block = element("div", undefined, "key-actions");
+    block.append(element("h3", "Ключевые действия"));
+    const list = element("ol");
+    for (const event of keyActions) {
+      const item = element("li");
+      item.append(element("span", "#" + (event.seq ?? "—"), "event-seq"), element("span", sandboxDescription(event)));
+      list.append(item);
+    }
+    block.append(list);
+    slot.append(block);
   }
-  table.append(rows);
-  scroll.append(table);
-  slot.append(scroll);
-  if (events.length > shown.length) {
-    slot.append(empty("Показаны первые " + shown.length + " из " + events.length + " событий. Полный журнал — в events.jsonl."));
+
+  const structured = new Set(events.filter(event => event.type !== "api")
+    .map(event => sandboxCanonicalAction(sandboxDescription(event))).filter(Boolean));
+  const isDerivedApi = event => event.type === "api"
+    && structured.has(sandboxCanonicalAction(sandboxDescription(event)));
+
+  let filter = "notable";
+  const toolbar = element("div", undefined, "event-toolbar");
+  const buttons = new Map();
+  for (const [value, label] of SANDBOX_FILTERS) {
+    const button = element("button", label, "event-filter");
+    button.type = "button";
+    button.dataset.filter = value;
+    button.onclick = () => { filter = value; paint(); };
+    buttons.set(value, button);
+    toolbar.append(button);
   }
+  const count = element("span", "", "event-count");
+  toolbar.append(count);
+  slot.append(toolbar);
+  const tableSlot = element("div");
+  slot.append(tableSlot);
+
+  function matches(event) {
+    if (filter === "all") return true;
+    if (filter === "notable") return sandboxNotable(event) && !isDerivedApi(event);
+    if (filter === "api") return event.type === "api";
+    if (filter === "error") return event.type === "error";
+    return event.type === filter;
+  }
+
+  function paint() {
+    for (const [value, button] of buttons) button.setAttribute("aria-pressed", String(value === filter));
+    const filtered = events.filter(matches);
+    count.textContent = "Событий: " + filtered.length + " из " + events.length;
+    tableSlot.replaceChildren();
+    if (!filtered.length) {
+      tableSlot.append(empty("В этом фильтре событий нет."));
+      return;
+    }
+    const groups = [];
+    for (const event of filtered) {
+      const text = sandboxDescription(event);
+      const key = [event.type, event.action, event.type === "api" ? event.subject || "" : "", text].join("|");
+      const last = groups[groups.length - 1];
+      if (last && last.key === key) {
+        last.events.push(event);
+        last.last = event;
+      } else {
+        groups.push({key, events: [event], first: event, last: event});
+      }
+    }
+    const shown = groups.slice(0, 800);
+    const scroll = element("div", undefined, "event-scroll");
+    const table = element("table", undefined, "event-table");
+    const head = element("tr");
+    for (const title of ["#", "Что произошло", "Категория", "API / тип", "Детали"]) head.append(element("th", title));
+    const thead = element("thead");
+    thead.append(head);
+    table.append(thead);
+    const rows = element("tbody");
+    for (const group of shown) {
+      const event = group.first;
+      const description = element("td", undefined, "event-description");
+      description.append(element("span", sandboxDescription(event)));
+      if (group.events.length > 1) description.append(element("span", "× " + group.events.length, "event-repeat"));
+      const category = sandboxCategory(event);
+      const categoryCell = element("td");
+      categoryCell.append(element("span", category, "event-category cat-" + (event.type || "other")));
+      const api = event.type === "api" ? event.subject
+        : event.type === "error" ? ((event.details || {}).api_name || "error")
+        : [event.type, event.action].filter(Boolean).join(".");
+      const row = element("tr");
+      row.append(element("td", String(event.seq ?? "—"), "event-seq"), description, categoryCell,
+        element("td", api || "—", "event-api"), element("td", sandboxDetailsText(event)));
+      rows.append(row);
+    }
+    table.append(rows);
+    scroll.append(table);
+    tableSlot.append(scroll);
+    if (groups.length > shown.length) {
+      tableSlot.append(empty("Показаны первые " + shown.length + " строк из " + groups.length
+        + ". Полный журнал — в events.jsonl."));
+    }
+  }
+  paint();
 }
 
 async function loadSandboxEvents(runId, slot) {

@@ -9,8 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from decompai.sandbox.backend import SandboxError, SandboxOptions
+from decompai.sandbox.describe import DESCRIPTION_LIMIT
 from decompai.sandbox.emulator import check_environment, run_sandbox
-from decompai.sandbox.normalize import build_trace, normalize_report
+from decompai.sandbox.normalize import build_summary, build_trace, normalize_report
 from decompai.sandbox.report import read_sandbox_report
 from decompai.sandbox.worker import extract_dropped
 from decompai.correlation.trace import read_trace
@@ -19,16 +20,24 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 HASH = "a" * 64
 
 
-def api_event(name, **extra):
+def api_event(name, args=None, **extra):
     event = {
         "event": "api",
         "api_name": name,
-        "args": [{"name": "arg", "type": "int", "display": "0x1", "value": 1}],
+        "args": [{"name": "arg", "type": "int", "display": "0x1", "value": 1}]
+        if args is None else args,
         "return_value": "0x1",
         "pos": {"pid": 10, "tid": 11, "pc": "0x401000"},
     }
     event.update(extra)
     return event
+
+
+def api_arg(name, display, value=None, kind="str"):
+    item = {"name": name, "type": kind, "display": display}
+    if value is not None:
+        item["value"] = value
+    return item
 
 
 def report_with(*events, runtime=2.0, api_calls=None):
@@ -98,6 +107,81 @@ class NormalizeTests(unittest.TestCase):
         trace = build_trace(HASH, events, "run")
         self.assertEqual({item["kind"] for item in trace["events"]},
                          {"file_change", "process_create", "registry_change", "network_connection"})
+
+    def test_readable_descriptions_and_file_handle_correlation(self):
+        report = report_with(
+            api_event("kernel32.CreateFileA", [
+                api_arg("lpFileName", "C:\\Temp\\a.txt"),
+                api_arg("dwDesiredAccess", "GENERIC_WRITE", 0x40000000, "int"),
+                api_arg("dwCreationDisposition", "CREATE_NEW", 1, "int"),
+            ], return_value="0xa8"),
+            api_event("kernel32.WriteFile", [
+                api_arg("hFile", "0xa8", 0xa8, "handle"),
+                api_arg("nNumberOfBytesToWrite", "128", 128, "int"),
+            ]),
+            api_event("kernel32.CloseHandle", [api_arg("hObject", "0xa8", 0xa8, "handle")]),
+            api_event("kernel32.CreateDirectoryA", [api_arg("lpPathName", "C:\\Temp\\New")]),
+            api_event("kernel32.CreateProcessA", [api_arg("lpCommandLine", "notepad.exe")]),
+            api_event("advapi32.RegSetValueExA", [
+                api_arg("hKey", "HKEY_CURRENT_USER"),
+                api_arg("lpSubKey", "Software\\X"),
+                api_arg("lpValueName", "v"),
+            ]),
+            api_event("ws2_32.gethostbyname", [api_arg("name", "example.com")]),
+        )
+        _, events = normalize(report)
+        descriptions = [event["description"] for event in events]
+        self.assertTrue(descriptions[0].startswith("Создал файл: C:\\Temp\\a.txt"))
+        self.assertEqual(descriptions[1], "Записал 128 байт в файл: C:\\Temp\\a.txt")
+        self.assertEqual(descriptions[2], "Закрыл файл: C:\\Temp\\a.txt")
+        self.assertEqual(descriptions[3], "Создал папку: C:\\Temp\\New")
+        self.assertEqual(descriptions[4], "Запустил процесс: notepad.exe")
+        self.assertIn("Записал значение реестра: HKEY_CURRENT_USER\\Software\\X\\v",
+                      descriptions[5])
+        self.assertEqual(descriptions[6], "Запросил DNS: example.com")
+        self.assertTrue(all(event["notable"] for event in events))
+
+    def test_unknown_and_low_value_apis_are_not_notable(self):
+        report = report_with(
+            api_event("vendor.DoThing"),
+            api_event("kernel32.GetKeyState", [api_arg("nVirtKey", "0x41", 0x41, "int")]),
+        )
+        _, events = normalize(report)
+        self.assertIn("Вызвал vendor.DoThing", events[0]["description"])
+        self.assertFalse(events[0]["notable"])
+        self.assertEqual(events[1]["description"], "Проверил состояние клавиши: 0x41")
+        self.assertFalse(events[1]["notable"])
+
+    def test_error_and_dropped_events_are_described(self):
+        report = report_with(api_event("kernel32.CreateFileW"))
+        report["errors"] = [{
+            "type": "unsupported_api", "message": "Unsupported API",
+            "api_name": "kernel32.Foo",
+        }]
+        manifest = [{
+            "path": "C:\\Temp\\drop.exe", "size": 10, "sha256": "b" * 64,
+            "stored": True, "stored_name": "drop-0001.bin",
+        }]
+        _, events = normalize(report, dropped_manifest=manifest)
+        error = next(event for event in events if event["type"] == "error")
+        self.assertIn("Ошибка API kernel32.Foo", error["description"])
+        self.assertIn("Unsupported API", error["description"])
+        self.assertTrue(error["notable"])
+        drop = next(event for event in events if event["action"] == "drop")
+        self.assertIn("Извлёк файл: C:\\Temp\\drop.exe", drop["description"])
+        self.assertIn("10 байт", drop["description"])
+        self.assertIn("сохранён", drop["description"])
+        self.assertTrue(drop["notable"])
+
+    def test_descriptions_are_bounded_and_used_in_summary(self):
+        report = report_with(
+            {"event": "directory_create", "path": "C:\\Temp\\New",
+             "pos": {"pid": 10, "tid": 11}},
+            api_event("kernel32.DeleteFileA", [api_arg("lpFileName", "C:\\" + "x" * 500)]),
+        )
+        sandbox, events = normalize(report)
+        self.assertLessEqual(len(events[1]["description"]), DESCRIPTION_LIMIT)
+        self.assertIn("Создал папку: C:\\Temp\\New", build_summary(sandbox, events))
 
     def test_no_system_interaction_is_reported_as_possible_evasion(self):
         report = report_with(api_event("kernel32.ExitProcess"), runtime=0.05, api_calls=1)
@@ -202,4 +286,9 @@ class IntegrationTests(unittest.TestCase):
             self.assertTrue((directory / "events.jsonl").is_file())
             self.assertTrue((directory / "summary.txt").is_file())
             self.assertTrue((directory / "trace.json").is_file())
+            events = [json.loads(line) for line in
+                      (directory / "events.jsonl").read_text(encoding="utf-8").splitlines() if line]
+            self.assertTrue(events)
+            self.assertTrue(all(event.get("description") for event in events))
+            self.assertTrue(all("notable" in event for event in events))
             self.assertEqual(read_sandbox_report(directory)["run_id"], result.run_id)
