@@ -3,7 +3,7 @@ from collections import defaultdict
 
 
 def build(functions, finding_ids, matched_apis, notes):
-    """Keep calls around functions of interest, or show resolved calls as neutral context."""
+    """Preserve every resolved call; selection and depth belong to the viewer."""
     nodes = {}
     edges = defaultdict(set)
     supporting_edges = set()
@@ -15,7 +15,7 @@ def build(functions, finding_ids, matched_apis, notes):
         if key not in nodes:
             nodes[key] = dict(id=key, rva=rva, name=names.get(rva, name),
                               kind="suspicious" if rva in matched_apis else "context",
-                              finding_ids=finding_ids.get(rva, []))
+                              finding_ids=finding_ids.get(rva, []), exported=rva in names)
             if rva in notes:
                 nodes[key]["reason"] = notes[rva]
         return key
@@ -25,8 +25,6 @@ def build(functions, finding_ids, matched_apis, notes):
         for call in fn.get("calls", []):
             supports_match = False
             if call.get("external"):
-                if matched_apis and rva not in matched_apis:
-                    continue
                 library = call.get("library", "")
                 api = (library.lower(), call["name"])
                 supports_match = api in matched_apis.get(rva, ())
@@ -37,7 +35,7 @@ def build(functions, finding_ids, matched_apis, notes):
                 target = api_ids[api]
             else:
                 address = call.get("target_rva")
-                if address is None or (matched_apis and rva not in matched_apis and address not in matched_apis):
+                if address is None:
                     continue
                 target = function_node(address, call["name"])
             source = function_node(rva, fn["name"])

@@ -69,6 +69,7 @@ public class DecompAIExport extends HeadlessScript {
             functions.add(row);
             records.put(rva(f.getEntryPoint()), row);
             boolean externalCall = false;
+            int functionUnresolved = 0;
             InstructionIterator insns = currentProgram.getListing().getInstructions(f.getBody(), true);
             while (insns.hasNext() && instructions < 100000 && calls < 20000) {
                 monitor.checkCancelled();
@@ -96,8 +97,10 @@ public class DecompAIExport extends HeadlessScript {
                     calls++;
                     resolved = true;
                 }
-                if (!resolved) unresolved++;
+                if (!resolved) { unresolved++; functionUnresolved++; }
             }
+            row.addProperty("unresolved_calls", functionUnresolved);
+            row.addProperty("calls_truncated", insns.hasNext());
             if (!f.isThunk()) {
                 if (externalCall) candidates.add(0, f);
                 else candidates.add(f);

@@ -147,7 +147,7 @@ class ScoreTests(unittest.TestCase):
 
 
 class CallGraphTests(unittest.TestCase):
-    def test_graph_tracks_direction_sites_and_only_direct_context(self):
+    def test_graph_preserves_full_context_direction_and_sites(self):
         root = calls("IsDebuggerPresent", "IsDebuggerPresent", "ExitProcess")
         # Same name at different addresses, a cycle, recursion and a target outside the export.
         caller = calls(rva=0x2000)
@@ -163,7 +163,7 @@ class CallGraphTests(unittest.TestCase):
         graph = r["ghidra"]["call_graph"]
         nodes = {n["id"]: n for n in graph["nodes"]}
         self.assertEqual({n["rva"]: n["kind"] for n in nodes.values() if "rva" in n},
-                         {0x1000: "suspicious", 0x2000: "context", 0x4000: "context"})
+                         {0x1000: "suspicious", 0x2000: "context", 0x3000: "context", 0x4000: "context"})
         self.assertEqual(nodes["fn:1000"]["finding_ids"], [r["findings"][0]["id"]])
         supported, = (e for e in graph["edges"] if e["supports_match"])
         api = nodes[supported["target"]]
@@ -174,7 +174,22 @@ class CallGraphTests(unittest.TestCase):
             ("fn:1000", api["id"]): [0x1000, 0x1006], ("fn:1000", "fn:1000"): [0x1028],
             ("fn:1000", other_api["id"]): [0x1040], ("fn:1000", exit_api["id"]): [0x100c],
             ("fn:1000", "fn:4000"): [0x1030], ("fn:2000", "fn:1000"): [0x2004],
-            ("fn:1000", "fn:2000"): [0x1020]})
+            ("fn:1000", "fn:2000"): [0x1020], ("fn:2000", "fn:3000"): [0x2008]})
+        self.assertFalse(nodes["fn:4000"]["exported"])
+        self.assertTrue(nodes["fn:3000"]["exported"])
+
+    def test_suspicious_match_does_not_remove_unrelated_external_calls(self):
+        r = report()
+        r["ghidra"] = dict(status="completed", functions=[
+            calls("IsDebuggerPresent"), calls("ExitProcess", rva=0x2000)])
+        heuristics.add_code_findings(r)
+        graph = r["ghidra"]["call_graph"]
+        nodes = {n["id"]: n for n in graph["nodes"]}
+        self.assertEqual(len(graph["edges"]), 2)
+        self.assertEqual(nodes["fn:2000"]["kind"], "context")
+        edge, = (e for e in graph["edges"] if e["source"] == "fn:2000")
+        self.assertFalse(edge["supports_match"])
+        self.assertEqual(nodes[edge["target"]]["name"], "ExitProcess")
 
     def test_single_entry_file_write_and_launch_keeps_all_eight_resolved_edges(self):
         names = ["GetSystemDirectoryW", "GetWindowsDirectoryW", "CreateFileW", "WriteFile",

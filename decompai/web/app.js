@@ -186,6 +186,12 @@ function showEvidence() {
     title.append(element("span", finding.strength, "tag"));
     const body = element("div", undefined, "finding-body");
     body.append(element("p", finding.description));
+    const original = finding.metadata?.description;
+    if (typeof original === "string" && original !== finding.description) {
+      const details = element("details");
+      details.append(element("summary", "Описание автора правила"), element("p", original));
+      body.append(details);
+    }
     if (finding.source) body.append(finding.source.startsWith("https://")
       ? sourceLink("Источник правила ↗", finding.source) : element("small", finding.source));
     for (const ref of finding.evidence_ids) {

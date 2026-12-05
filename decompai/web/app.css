@@ -219,3 +219,11 @@ footer .icon { width: 16px; }
 .graph-inspector strong, .graph-inspector code { font-family: var(--mono); }
 .graph-inspector code, .graph-inspector p { color: var(--muted); }
 .graph-inspector p { width: 100%; max-height: 7em; overflow-y: auto; }
+.graph-controls, .graph-search-results { display: flex; flex-wrap: wrap; gap: 12px; padding: 10px 16px; }
+.graph-controls label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.graph-controls input[type=search] { max-width: 220px; background: #27344a; color: var(--ink); border: 1px solid var(--edge); padding: 6px; border-radius: 4px; }
+.graph-search-results button { background: #27344a; color: var(--ink); border: 1px solid var(--edge); padding: 6px; cursor: pointer; }
+.graph-stats, .graph-hint { padding: 6px 16px; font-size: 12px; color: var(--muted); }
+.graph-edge[role=button] { cursor: pointer; pointer-events: stroke; stroke-width: 3; }
+.graph-edge.supporting { stroke: #e7aa65; }
+.graph-edge:hover, .graph-edge:focus-visible, .graph-edge.selected { stroke: var(--ink); stroke-width: 4; outline: none; }
