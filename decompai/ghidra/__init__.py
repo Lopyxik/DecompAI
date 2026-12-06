@@ -42,7 +42,9 @@ def availability():
     return dict(available=False, reason="Укажите каталог Ghidra в DECOMPAI_GHIDRA_HOME или ghidra.json.")
 
 
-def analyze(sample, report, directory, requested=False):
+def analyze(sample, report, directory, requested=False, *, function_rva=None):
+    if function_rva is not None and (type(function_rva) is not int or not 0 <= function_rva <= 0xffffffff):
+        raise ValueError("RVA должен быть 32-битным неотрицательным числом.")
     result = dict(status="skipped", reason="Углублённый анализ не запрошен.", functions=[], limits=[])
     report["ghidra"] = result
     report["stages"]["ghidra"] = "skipped"
@@ -74,9 +76,11 @@ def analyze(sample, report, directory, requested=False):
         if java:
             env["JAVA_HOME"] = str(java)
             env["PATH"] = str(Path(java) / "bin") + os.pathsep + env.get("PATH", "")
+        script = "DecompAIExport.java" if function_rva is None else "DecompAIFunction.java"
+        script_args = [str(output)] if function_rva is None else [str(output), hex(function_rva)]
         command = [str(headless_launcher(home)), str(project), "analysis",
                    "-import", str(sample), "-scriptPath", str(SCRIPTS),
-                   "-preScript", "DecompAIConfigure.java", "-postScript", "DecompAIExport.java", str(output),
+                   "-preScript", "DecompAIConfigure.java", "-postScript", script, *script_args,
                    "-loader-loadLibraries", "false", "-loader-linkExistingProjectLibraries", "false",
                    "-loader-libraryLoadDepth", "0",
                    "-analysisTimeoutPerFile", "50", "-max-cpu", "2", "-deleteProject"]
@@ -87,10 +91,15 @@ def analyze(sample, report, directory, requested=False):
             data = json.loads(output.read_text(encoding="utf-8"))
             if data.get("sample_sha256") != report["sha256"]:
                 raise ValueError("SHA-256 результата Ghidra не совпал со снимком файла.")
+            if function_rva is not None and (data.get("requested_rva") != function_rva or any(
+                    fn.get("rva") != function_rva for fn in data.get("functions", []))):
+                raise ValueError("RVA результата Ghidra не совпал с запрошенной функцией.")
             result.update(data)
             result["status"] = "completed" if state == "completed" and data.get("export_complete") and not data.get("limits") else "partial"
             result["reason"] = reason or ("Статический разбор Ghidra завершён." if result["status"] == "completed"
                                            else "Ghidra вернула частичный результат; см. ограничения.")
+            if data.get("error"):
+                result.update(status="failed", reason=data["error"])
         else:
             result.update(status=state if state != "completed" else "failed",
                           reason=reason or "Ghidra не создала отчёт разбора.")

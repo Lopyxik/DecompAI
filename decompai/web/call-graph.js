@@ -96,7 +96,7 @@ function renderCallGraph(parent, deep, findings) {
     const record = (deep.functions || []).find(fn => fn.rva === node.rva);
     if (record?.unresolved_calls) inspector.append(element("p", "Неразрешённых вызовов в функции: " + record.unresolved_calls));
     if (record?.calls_truncated) inspector.append(element("p", "Обход вызовов этой функции ограничен лимитом."));
-    if (node.exported === false) inspector.append(element("p", "Цель вне списка экспортированных функций; код недоступен."));
+    if (node.exported === false) inspector.append(element("p", "Цель вне первоначальной выборки. Код можно запросить отдельно по RVA."));
     if (edge) {
       const direction = edge.source === edge.target ? "Рекурсивный вызов"
         : nodes.get(edge.source).name + " → " + nodes.get(edge.target).name;
@@ -125,6 +125,7 @@ function renderCallGraph(parent, deep, findings) {
       link.onclick = () => { picker.value = node.id; picker.onchange(); picker.focus(); };
       inspector.append(link);
     }
+    mountFunctionRequest(inspector, node);
   }
 
   function drawNode(node, x, y, edge, line) {

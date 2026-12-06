@@ -6,6 +6,7 @@ import threading
 import unittest
 from pathlib import Path
 from urllib.parse import quote
+from unittest.mock import patch
 
 from decompai.cli import MAX_BYTES
 from decompai.ui import LocalServer
@@ -54,3 +55,81 @@ class UploadTests(unittest.TestCase):
                 self.assertEqual(self.request("POST", "/api/analyze", b"", dict(headers, **extra))[0], status)
         self.assertEqual(list(self.server.out.iterdir()), [])
         self.assertEqual(self.request("GET", "/api/catalog")[0], 404)
+
+
+class FunctionRequestTests(unittest.TestCase):
+    setUp = UploadTests.setUp
+    request = UploadTests.request
+
+    def prepare(self):
+        with patch.dict("os.environ", {"DECOMPAI_DB_CONFIG": ""}):
+            status, body = self.request("POST", "/api/analyze", CONTROL,
+                                       {"X-File-Name": "empty.exe", "Content-Type": "application/octet-stream"})
+        self.assertEqual(status, 200)
+        self.report = json.loads(body)
+        self.report["ghidra"] = dict(status="partial", functions=[dict(rva=4096, name="entry", calls=[])],
+            call_graph=dict(nodes=[dict(kind="api", rva=8192), dict(kind="context", rva=12288, exported=False)]))
+        self.root = self.server.out / self.report["run_id"]
+        (self.root / "report.json").write_text(json.dumps(self.report), encoding="utf-8")
+        self.headers = {"Content-Type": "application/octet-stream", "X-Report-Id": self.report["run_id"],
+                        "X-Function-RVA": "0x1000"}
+
+    def fake_analysis(self, sample, report, directory, requested, function_rva):
+        self.assertEqual(sample.read_bytes(), CONTROL)
+        report["ghidra"] = dict(status="completed", reason="Готово", limits=[],
+            sample_sha256=report["sha256"], requested_rva=function_rva,
+            functions=[dict(rva=function_rva, name="entry", assembly=[dict(rva=function_rva, asm="RET")],
+                            decompiled="void entry(void) { return; }")])
+
+    def test_code_cache_exports_and_unchanged_verdict(self):
+        self.prepare()
+        with patch("decompai.ghidra.functions.analyze", side_effect=self.fake_analysis) as runner:
+            for _ in range(2):
+                status, body = self.request("POST", "/api/decompile", CONTROL, self.headers)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body)["functions"][0]["rva"], 4096)
+            self.assertEqual(runner.call_count, 1)
+            # A cached result must not bypass the sample identity check.
+            self.assertEqual(self.request("POST", "/api/decompile", b"different file", self.headers)[0], 400)
+            self.assertEqual(runner.call_count, 1)
+        saved = json.loads(self.request("GET", "/reports/" + self.report["run_id"] + "/report.json")[1])
+        self.assertIn("4096", saved["ghidra"]["function_details"])
+        for field in ("verdict", "heuristic", "findings", "evidence"):
+            self.assertEqual(saved[field], self.report[field])
+        self.assertEqual(saved["ghidra"]["call_graph"], self.report["ghidra"]["call_graph"])
+        self.assertIn("void entry", (self.root / "findings.txt").read_text())
+        self.assertFalse((self.root / "sample.bin").exists())
+
+    def test_rejects_foreign_addresses_paths_and_busy_requests(self):
+        self.prepare()
+        with patch("decompai.ghidra.functions.analyze") as runner:
+            for address in ("0x1001", "0x2000", "-1", "0x100000000", "../../x", "true"):
+                with self.subTest(address=address):
+                    status, _ = self.request("POST", "/api/decompile", CONTROL,
+                                             dict(self.headers, **{"X-Function-RVA": address}))
+                    self.assertEqual(status, 400)
+            self.assertEqual(self.request("POST", "/api/decompile", CONTROL,
+                dict(self.headers, **{"X-Report-Id": "../other"}))[0], 400)
+            self.assertEqual(self.request("POST", "/api/decompile", CONTROL,
+                dict(self.headers, **{"X-Report-Id": "f" * 32}))[0], 404)
+            self.server.analysis_slot.acquire()
+            try:
+                self.assertEqual(self.request("POST", "/api/decompile", CONTROL, self.headers)[0], 409)
+            finally:
+                self.server.analysis_slot.release()
+            runner.assert_not_called()
+
+    def test_unexported_graph_node_and_retry_after_failure(self):
+        self.prepare()
+        headers = dict(self.headers, **{"X-Function-RVA": "0x3000"})
+        def failure(sample, report, *args, **kwargs):
+            report["ghidra"] = dict(status="timeout", reason="Лимит времени", functions=[], limits=[])
+        with patch("decompai.ghidra.functions.analyze", side_effect=failure):
+            status, body = self.request("POST", "/api/decompile", CONTROL, headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["status"], "timeout")
+        with patch("decompai.ghidra.functions.analyze", side_effect=self.fake_analysis) as runner:
+            status, body = self.request("POST", "/api/decompile", CONTROL, headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["functions"][0]["rva"], 12288)
+            runner.assert_called_once()
