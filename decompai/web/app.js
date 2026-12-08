@@ -23,6 +23,7 @@ let busy = false;
 let selectedFile = null;
 let deepMode = false;
 let sandboxMode = false;
+let reportMode = "quick";
 let sandboxReady = false;
 let sandboxEventsCache = {runId: null, events: []};
 let engine = null;
@@ -67,6 +68,14 @@ function updateAnalyzeButton() {
     : !nativePE() ? "Доступно для нативных x86/x64 PE"
     : sandbox ? "Ghidra + Speakeasy: эмулятор, не граница безопасности"
     : "Ghidra без запуска загруженной программы";
+  const repeat = byId("reanalyze");
+  const deepRepeat = reportMode === "deep";
+  repeat.disabled = busy || !report || !selectedFile || (deepRepeat && (!engine?.available || !nativePE()));
+  repeat.title = busy ? "Идёт анализ"
+    : !report ? "Сначала загрузите файл"
+    : !selectedFile ? "Файл больше не выбран в этой вкладке"
+    : deepRepeat && !engine?.available ? "Ghidra недоступна для повторного анализа"
+    : "Повторить анализ того же файла" + (deepRepeat ? " с Ghidra" : "");
   byId("sandbox-note").hidden = !sandbox;
 }
 
@@ -796,6 +805,7 @@ async function analyzeFiles(files, mode = "quick") {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Ошибка анализа.");
     report = result;
+    reportMode = mode;
     if (mode === "deep") usePanel(useSandbox ? "sandbox-panel" : "ghidra-panel");
   } catch (err) {
     report = previous;
@@ -808,7 +818,14 @@ async function analyzeFiles(files, mode = "quick") {
     updateReport();
   }
 }
+
+function reanalyze() {
+  if (!selectedFile || !report || busy) return;
+  analyzeFiles([selectedFile], reportMode);
+}
+
 byId("browse").onclick = () => byId("file").click();
+byId("reanalyze").onclick = reanalyze;
 byId("deep-analyze").onclick = () => { if (selectedFile) analyzeFiles([selectedFile], "deep"); };
 byId("sandbox-optin").onchange = () => updateAnalyzeButton();
 byId("file").onchange = e => {

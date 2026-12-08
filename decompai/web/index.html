@@ -21,6 +21,7 @@
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></symbol>
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V4H4v13h4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.4 5.7M20 4v7h-7"/></symbol>
   </svg>
   <header class="topbar">
     <div class="bar-inner">
@@ -58,7 +59,7 @@
     <section id="report" class="summary" aria-label="Сводка проверки">
       <div class="gauge-card"><div id="gauge" class="gauge"><strong id="count">—</strong><span>находок</span></div></div>
       <div class="result-card">
-        <div class="result-strip"><span id="status" role="status"><i></i><span>Ожидание файла</span></span><span id="elapsed"></span></div>
+        <div class="result-strip"><span id="status" role="status"><i></i><span>Ожидание файла</span></span><div class="result-tools"><span id="elapsed"></span><button id="reanalyze" type="button" class="reanalyze" disabled title="Повторить анализ того же файла"><svg class="icon"><use href="#i-refresh"/></svg><span>Реанализ</span></button></div></div>
         <div class="result-body"><div class="file-meta"><div id="filename">Файл не выбран</div><div class="hash-line"><span>SHA-256</span><code id="digest">—</code><button id="copy" class="icon-button" aria-label="Скопировать SHA-256" title="Скопировать SHA-256" hidden><svg class="icon"><use href="#i-copy"/></svg></button></div></div>
           <div class="size"><small>Размер</small><span id="size">—</span></div></div>
       </div>
