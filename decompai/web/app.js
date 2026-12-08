@@ -67,15 +67,6 @@ function showStages() {
   byId("stage-summary").textContent = stageNames.length + " этапов";
 }
 
-function sourceLink(label, address) {
-  const link = element("a", label);
-  if (address.startsWith("https://")) {
-    link.href = address;
-    link.target = "_blank";
-    link.rel = "noreferrer";
-  }
-  return link;
-}
 function jumpToFinding(id) {
   usePanel("evidence");
   const node = byId("proof-" + id);
@@ -189,14 +180,6 @@ function showEvidence() {
     title.append(element("span", finding.strength, "tag"));
     const body = element("div", undefined, "finding-body");
     body.append(element("p", finding.description));
-    const original = finding.metadata?.description;
-    if (typeof original === "string" && original !== finding.description) {
-      const details = element("details");
-      details.append(element("summary", "Описание автора правила"), element("p", original));
-      body.append(details);
-    }
-    if (finding.source) body.append(finding.source.startsWith("https://")
-      ? sourceLink("Источник правила ↗", finding.source) : element("small", finding.source));
     for (const ref of finding.evidence_ids) {
       const ev = evidence.get(ref);
       const proof = element("div", undefined, "proof");
