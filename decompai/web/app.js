@@ -330,6 +330,9 @@ function showGhidra() {
   const deep = report?.ghidra;
   if (!deep) return body.append(empty("Загрузите файл и выберите «Углублённый анализ». Здесь появится граф вызовов. Код выбранной функции можно получить по кнопке «Декомпилировать по RVA»."));
   body.append(element("p", deep.reason, "notice"));
+  if (deep.cache?.status === "hit") body.append(empty("Результат Ghidra загружен из БД: " + deep.elapsed_seconds + " с. Повторный запуск Ghidra не потребовался."));
+  if (deep.cache?.status === "saved") body.append(empty("Список функций и связи вызовов сохранены в БД для повторного анализа."));
+  if (deep.cache?.status === "unavailable") body.append(empty("Кэш Ghidra в БД недоступен. Результат текущего анализа сохранён в отчёте."));
   if (deep.function_count != null) {
     body.append(empty("Всего функций с учётом внешних: " + deep.function_count + " · разобрано функций в файле: " + deep.exported_functions
       + " · разрешённых ссылок вызова: " + (deep.call_count ?? "—")
