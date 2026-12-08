@@ -61,15 +61,9 @@ def configuration():
     if path == "":
         return None
     file = Path(path) if path else CONFIG
-    try:
-        config = json.loads(file.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
+    if not file.exists():
         return None
-    except (OSError, ValueError) as exc:
-        raise ValueError("Не удалось прочитать конфигурацию PostgreSQL.") from exc
-    if not isinstance(config, dict):
-        raise ValueError("Конфигурация PostgreSQL должна быть JSON-объектом.")
-    return config
+    return json.loads(file.read_text(encoding="utf-8-sig"))
 
 
 def connect(config=None, importing=False):

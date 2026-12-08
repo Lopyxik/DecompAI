@@ -8,14 +8,13 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization.pkcs7 import load_der_pkcs7_certificates
 
 
-def extract_certificates(data, report, pe=None):
+def extract_certificates(data, report):
     report["certificates"] = []
     report["signature_verification"] = "not_performed"
     report["stages"]["certificates"] = "skipped"
     try:
-        if pe is None:
-            pe = pefile.PE(data=data, fast_load=True)
-    except (pefile.PEFormatError, ValueError, IndexError, OverflowError):
+        pe = pefile.PE(data=data, fast_load=True)
+    except pefile.PEFormatError:
         return
     directories = pe.OPTIONAL_HEADER.DATA_DIRECTORY
     if len(directories) <= 4 or not directories[4].Size:
@@ -24,7 +23,6 @@ def extract_certificates(data, report, pe=None):
     start, size = directories[4].VirtualAddress, directories[4].Size
     end = start + size
     seen = set()
-    partial = False
     try:
         if start < pe.OPTIONAL_HEADER.SizeOfHeaders or end > len(data) or size > 8 * 1024 * 1024:
             raise ValueError("Таблица сертификатов повреждена или превышает 8 МиБ.")
@@ -37,13 +35,7 @@ def extract_certificates(data, report, pe=None):
             if length < 8 or start + length > end:
                 raise ValueError("WIN_CERTIFICATE выходит за границы таблицы.")
             if kind == 2 and revision == 0x200:
-                try:
-                    certificates = load_der_pkcs7_certificates(data[start + 8:start + length])
-                except (ValueError, UnsupportedAlgorithm) as exc:
-                    report["warnings"].append("Сертификат: " + str(exc))
-                    certificates = ()
-                    partial = True
-                for cert in certificates:
+                for cert in load_der_pkcs7_certificates(data[start + 8:start + length]):
                     digest = cert.fingerprint(hashes.SHA256()).hex()
                     if digest in seen:
                         continue
@@ -58,17 +50,15 @@ def extract_certificates(data, report, pe=None):
                         valid_to=cert.not_valid_after_utc.isoformat(), offset=start,
                     ))
             else:
-                # Unknown container types must not hide later PKCS#7 records.
-                report["warnings"].append("Пропущена запись WIN_CERTIFICATE неизвестного типа.")
-                partial = True
+                raise ValueError("Неподдерживаемый формат WIN_CERTIFICATE.")
             start += (length + 7) & ~7
-        report["stages"]["certificates"] = "partial" if partial else "completed"
+        report["stages"]["certificates"] = "completed"
     except (ValueError, OverflowError, struct.error, UnsupportedAlgorithm) as exc:
         report["warnings"].append("Сертификаты: " + str(exc))
         report["stages"]["certificates"] = "partial"
 
 
-def verify_signature(path, report, pe=None):
+def verify_signature(path, report):
     """Offline Authenticode verification; no CRL distribution point requests."""
     import shutil
     import sys
@@ -81,11 +71,7 @@ def verify_signature(path, report, pe=None):
     if info is None:
         report["signature_check"] = dict(status="not_applicable", reason="Тип содержимого не поддерживает проверку PE Authenticode.")
         return
-    if pe is None:
-        with pefile.PE(str(path), fast_load=True) as opened:
-            dirs = opened.OPTIONAL_HEADER.DATA_DIRECTORY
-            present = len(dirs) > 4 and bool(dirs[4].Size or dirs[4].VirtualAddress)
-    else:
+    with pefile.PE(str(path), fast_load=True) as pe:
         dirs = pe.OPTIONAL_HEADER.DATA_DIRECTORY
         present = len(dirs) > 4 and bool(dirs[4].Size or dirs[4].VirtualAddress)
     check = dict(present=present, status="unsigned", reason="Таблица подписи отсутствует.")
