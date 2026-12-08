@@ -37,8 +37,8 @@ public class DecompAIExport extends HeadlessScript {
         int instructions = 0, calls = 0, unresolved = 0;
         while (iterator.hasNext()) {
             monitor.checkCancelled();
-            if (functions.size() >= 2000 || instructions >= 100000 || calls >= 20000) {
-                limits.add("Достигнут предел: 2000 функций, 100000 инструкций или 20000 ссылок вызовов.");
+            if (functions.size() >= 20000) {
+                limits.add("Список имён функций сокращён до 20000 записей.");
                 break;
             }
             Function f = iterator.next();

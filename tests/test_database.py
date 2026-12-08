@@ -93,6 +93,27 @@ class DatabaseTests(unittest.TestCase):
         path.write_bytes(data)
         return analyze(path, self.root / "out")[0]
 
+    def test_ghidra_cache_persists_and_isolates_sample_version_and_rva(self):
+        from decompai.database import ghidra_cache
+        from tests.test_ghidra_cache import export
+        digest = "a" * 64
+        result = export()
+        self.assertEqual(ghidra_cache.load(digest, "v1"), (None, "miss"))
+        self.assertEqual(ghidra_cache.store(digest, "v1", result), "saved")
+        self.assertEqual(ghidra_cache.load(digest, "v1"), (result, "hit"))
+        self.assertEqual(ghidra_cache.load("b" * 64, "v1"), (None, "miss"))
+        self.assertEqual(ghidra_cache.load(digest, "v2"), (None, "miss"))
+        self.assertEqual(ghidra_cache.load(digest, "v1", 4096), (None, "miss"))
+        code = export(rva=4096)
+        self.assertEqual(ghidra_cache.store(digest, "v1", code, 4096), "saved")
+        self.assertEqual(ghidra_cache.load(digest, "v1", 4096), (code, "hit"))
+        self.assertEqual(ghidra_cache.store(digest, "v1", dict(code, status="failed"), 4096), "not_saved")
+        self.assertEqual(ghidra_cache.load(digest, "v1", 4096), (code, "hit"))
+        # A corrupt record must be a miss, never an accepted result for another file.
+        with database.connect() as conn:
+            conn.execute("UPDATE ghidra_cache SET result='{}' WHERE function_rva=-1")
+        self.assertEqual(ghidra_cache.load(digest, "v1"), (None, "miss"))
+
     def test_streaming_import_idempotence_and_exact_hash(self):
         data = EXAMPLE.read_bytes()
         digest = hashlib.sha256(data).hexdigest()

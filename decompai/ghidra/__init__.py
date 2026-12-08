@@ -1,4 +1,5 @@
 """Optional, bounded Ghidra headless analysis of the private PE snapshot."""
+import hashlib
 import json
 import os
 import subprocess
@@ -8,6 +9,7 @@ from pathlib import Path
 import psutil
 
 from .process import supervise
+from ..database import ghidra_cache
 
 MAX_RESULT = 8 * 1024 ** 2
 SCRIPTS = Path(__file__).with_name("scripts")
@@ -42,6 +44,15 @@ def availability():
     return dict(available=False, reason="Укажите каталог Ghidra в DECOMPAI_GHIDRA_HOME или ghidra.json.")
 
 
+def analyzer_key(version):
+    """Invalidate exports when the engine, analysis settings or exporters change."""
+    digest = hashlib.sha256(version.encode())
+    for path in [Path(__file__), Path(__file__).with_name("process.py"), *sorted(SCRIPTS.glob("*.java"))]:
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def analyze(sample, report, directory, requested=False, *, function_rva=None):
     if function_rva is not None and (type(function_rva) is not int or not 0 <= function_rva <= 0xffffffff):
         raise ValueError("RVA должен быть 32-битным неотрицательным числом.")
@@ -63,6 +74,17 @@ def analyze(sample, report, directory, requested=False, *, function_rva=None):
             return
         home, java = configuration()
         result["version"] = tool["version"]
+        key = analyzer_key(tool["version"])
+        cached, cache_status = ghidra_cache.access(ghidra_cache.load, report, report["sha256"], key, function_rva)
+        result["cache"] = dict(status=cache_status)
+        if cached is not None:
+            result.clear()
+            result.update(cached)
+            result["cache"] = dict(status="hit", original_elapsed_seconds=cached.get("elapsed_seconds"))
+            report["limits"].extend("Ghidra: " + value for value in result.get("limits", []))
+            if result["status"] != "completed":
+                report["warnings"].append("Ghidra: " + result["reason"])
+            return
         project = directory / "ghidra-project"
         project.mkdir(mode=0o700)
         output = directory / "ghidra.json"
@@ -95,6 +117,7 @@ def analyze(sample, report, directory, requested=False, *, function_rva=None):
                     fn.get("rva") != function_rva for fn in data.get("functions", []))):
                 raise ValueError("RVA результата Ghidra не совпал с запрошенной функцией.")
             result.update(data)
+            result["process_completed"] = state == "completed"
             result["status"] = "completed" if state == "completed" and data.get("export_complete") and not data.get("limits") else "partial"
             result["reason"] = reason or ("Статический разбор Ghidra завершён." if result["status"] == "completed"
                                            else "Ghidra вернула частичный результат; см. ограничения.")
@@ -109,6 +132,10 @@ def analyze(sample, report, directory, requested=False, *, function_rva=None):
                 stream.seek(max(0, log.stat().st_size - 16384))
                 result["log_tail"] = stream.read(16384).decode("utf-8", errors="replace")
         report["limits"].extend("Ghidra: " + value for value in result.get("limits", []))
+        result["elapsed_seconds"] = round(time.monotonic() - started, 2)
+        if cache_status == "miss":
+            result["cache"]["status"] = ghidra_cache.access(
+                ghidra_cache.store, report, report["sha256"], key, result, function_rva)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, psutil.Error, subprocess.SubprocessError) as exc:
         result.update(status="failed", reason="Ошибка Ghidra: " + str(exc))
         report["warnings"].append(result["reason"])
