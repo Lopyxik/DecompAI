@@ -49,6 +49,7 @@ function usePanel(id) {
   }
 }
 for (const tab of document.querySelectorAll(".tab")) tab.onclick = () => usePanel(tab.dataset.panel);
+for (const link of document.querySelectorAll('a[href="#stages"]')) link.onclick = () => usePanel("detection");
 
 function showStages() {
   const rows = stageNames.map(([key, label, code]) => {

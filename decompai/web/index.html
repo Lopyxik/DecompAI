@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>Анализ файла · DecompAI</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cpath fill=%27%23d4f53c%27 d=%27M0 0h32v32H0z%27/%3E%3Cpath fill=%27black%27 d=%27M6 6h12l8 10-8 10H6v-6h10l4-4-4-4H6z%27/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/app.css">
   <script defer src="/call-graph.js"></script>
   <script defer src="/app.js"></script>
@@ -24,22 +24,38 @@
   </svg>
   <header class="topbar">
     <div class="bar-inner">
-      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Decomp<span>AI</span></div>
-      <span class="local"><i></i>Локальный режим</span>
+      <div class="brand"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M2 3h15l13 13-13 13H2v-8h12l5-5-5-5H2z"/></svg>decomp<span>[ai]</span></div>
+      <a class="header-link" href="#report">Отчёт</a><a class="header-link" href="#stages">Этапы проверки</a><span class="local"><i></i>Локальный режим</span>
     </div>
   </header>
   <main class="workspace">
-    <div class="heading">
-      <div><h1>Анализ файла</h1><p>Статическая проверка Windows-программ</p></div>
-    </div>
+    <section class="heading" aria-labelledby="page-title">
+      <div class="hero-copy"><p class="hero-intro">Статический анализ / Windows PE</p>
+        <h1 id="page-title">Разобрать.<br>Понять.<br><span>Проверить.</span></h1>
+        <p class="hero-description">Посмотрите, что скрывается внутри EXE и DLL.<br>От структуры файла до подозрительных вызовов.</p>
+      </div>
+      <div class="binary-art" aria-hidden="true">
+        <div class="art-caption">Разбор по слоям <span>[ PE ]</span></div>
+        <svg viewBox="0 0 480 300" fill="none">
+          <g stroke="#3a4542"><path d="M15 70h450M15 150h450M15 230h450M80 20v260M240 20v260M400 20v260" stroke-dasharray="2 6"/></g>
+          <g stroke="#647d73" stroke-width="1.5"><path d="m95 174 145-76 145 76-145 76z" fill="#131d19"/><path d="m95 146 145-76 145 76-145 76z" fill="#1e2c24"/><path d="m95 118 145-76 145 76-145 76z" fill="#000"/></g>
+          <path d="m95 90 145-76 145 76-145 76z" fill="#d4f53c"/>
+          <g stroke="#000" stroke-width="7"><path d="m177 85-25 13 25 13m126-48 25 13-25 13m-43-35-32 64"/></g>
+          <g stroke="#57cec3" stroke-width="2"><path d="M95 146H47v81h70m268-109h47v-63h-60M240 250v32h114"/><path d="M112 222v10m-5-5h10M367 50v10m-5-5h10"/></g>
+          <g fill="#57cec3"><rect x="350" y="278" width="8" height="8"/><rect x="43" y="142" width="8" height="8"/></g>
+          <g fill="#b2b9ae" font-family="monospace" font-size="12"><text x="18" y="263">4D 5A / 50 45</text><text x="350" y="38">0x00401000</text></g>
+        </svg>
+        <div class="art-legend"><span>Заголовки</span><span>Инструкции</span><span>Связи</span></div>
+      </div>
+    </section>
     <section id="drop" class="drop-zone" aria-labelledby="drop-title">
-      <div class="file-art" aria-hidden="true"><span class="file-back"></span><span class="file-page"><i></i><b>01</b></span><span class="scan-line"></span></div>
+      <div class="upload-mark" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M8 16V6h10m12 0h10v10M8 32v10h10m12 0h10V32M24 33V16m-7 7 7-7 7 7"/></svg></div>
       <div class="drop-copy"><h2 id="drop-title">Перетащите файл сюда</h2><p>Windows EXE или DLL <span>·</span> до 32 МиБ</p></div>
-      <button id="browse" class="primary"><svg class="icon"><use href="#i-folder"/></svg>Обзор файлов</button>
+      <button id="browse" class="primary"><svg class="icon"><use href="#i-folder"/></svg>Выбрать файл</button>
       <input id="file" type="file" hidden>
     </section>
     <p id="error" role="alert" hidden></p>
-    <section class="summary" aria-label="Сводка проверки">
+    <section id="report" class="summary" aria-label="Сводка проверки">
       <div class="gauge-card"><div id="gauge" class="gauge"><strong id="count">—</strong><span>находок</span></div></div>
       <div class="result-card">
         <div class="result-strip"><span id="status" role="status"><i></i><span>Ожидание файла</span></span><span id="elapsed"></span></div>
@@ -71,6 +87,7 @@
     <section id="evidence" hidden><h2 class="panel-title">Доказательства</h2><div id="evidence-content"></div></section>
     <section id="ghidra-panel" hidden><h2 class="panel-title">Углублённый статический анализ</h2><div id="ghidra-content"></div></section>
     <footer id="exports" hidden><span>Скачать отчёт</span><a id="json-export" download><svg class="icon"><use href="#i-download"/></svg>JSON</a><a id="txt-export" download><svg class="icon"><use href="#i-download"/></svg>TXT с ASM</a></footer>
+    <div class="workspace-footer"><span>decomp[ai]</span><span>Локальный анализ. Без запуска файла.</span></div>
   </main>
   <template id="call-graph-template">
     <section class="call-graph" aria-labelledby="graph-title">
