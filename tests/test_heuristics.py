@@ -147,7 +147,7 @@ class ScoreTests(unittest.TestCase):
 
 
 class CallGraphTests(unittest.TestCase):
-    def test_graph_tracks_direction_sites_and_only_direct_context(self):
+    def test_graph_preserves_full_context_direction_and_sites(self):
         root = calls("IsDebuggerPresent", "IsDebuggerPresent", "ExitProcess")
         # Same name at different addresses, a cycle, recursion and a target outside the export.
         caller = calls(rva=0x2000)
@@ -163,7 +163,7 @@ class CallGraphTests(unittest.TestCase):
         graph = r["ghidra"]["call_graph"]
         nodes = {n["id"]: n for n in graph["nodes"]}
         self.assertEqual({n["rva"]: n["kind"] for n in nodes.values() if "rva" in n},
-                         {0x1000: "suspicious", 0x2000: "context", 0x4000: "context"})
+                         {0x1000: "suspicious", 0x2000: "context", 0x3000: "context", 0x4000: "context"})
         self.assertEqual(nodes["fn:1000"]["finding_ids"], [r["findings"][0]["id"]])
         supported, = (e for e in graph["edges"] if e["supports_match"])
         api = nodes[supported["target"]]
@@ -174,7 +174,22 @@ class CallGraphTests(unittest.TestCase):
             ("fn:1000", api["id"]): [0x1000, 0x1006], ("fn:1000", "fn:1000"): [0x1028],
             ("fn:1000", other_api["id"]): [0x1040], ("fn:1000", exit_api["id"]): [0x100c],
             ("fn:1000", "fn:4000"): [0x1030], ("fn:2000", "fn:1000"): [0x2004],
-            ("fn:1000", "fn:2000"): [0x1020]})
+            ("fn:1000", "fn:2000"): [0x1020], ("fn:2000", "fn:3000"): [0x2008]})
+        self.assertFalse(nodes["fn:4000"]["exported"])
+        self.assertTrue(nodes["fn:3000"]["exported"])
+
+    def test_suspicious_match_does_not_remove_unrelated_external_calls(self):
+        r = report()
+        r["ghidra"] = dict(status="completed", functions=[
+            calls("IsDebuggerPresent"), calls("ExitProcess", rva=0x2000)])
+        heuristics.add_code_findings(r)
+        graph = r["ghidra"]["call_graph"]
+        nodes = {n["id"]: n for n in graph["nodes"]}
+        self.assertEqual(len(graph["edges"]), 2)
+        self.assertEqual(nodes["fn:2000"]["kind"], "context")
+        edge, = (e for e in graph["edges"] if e["source"] == "fn:2000")
+        self.assertFalse(edge["supports_match"])
+        self.assertEqual(nodes[edge["target"]]["name"], "ExitProcess")
 
     def test_single_entry_file_write_and_launch_keeps_all_eight_resolved_edges(self):
         names = ["GetSystemDirectoryW", "GetWindowsDirectoryW", "CreateFileW", "WriteFile",
@@ -226,6 +241,26 @@ class CallGraphTests(unittest.TestCase):
 
 
 class GhidraFailureTests(unittest.TestCase):
+    def test_requested_rva_cannot_return_another_function(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def fake_run(command, directory, env, log):
+                self.assertIn("DecompAIFunction.java", command)
+                self.assertIn("0x1000", command)
+                log.write_text("test")
+                (directory / "ghidra.json").write_text(json.dumps(dict(sample_sha256="a" * 64,
+                    requested_rva=0x1000, functions=[dict(rva=0x2000, decompiled="wrong function")],
+                    export_complete=True, limits=[])))
+                return "completed", ""
+            with patch.object(ghidra, "availability", return_value={"available": True, "version": "test"}), \
+                 patch.object(ghidra, "configuration", return_value=(Path("/configured"), "")), \
+                 patch.object(ghidra, "supervise", side_effect=fake_run):
+                r = report()
+                ghidra.analyze(root / "sample.bin", r, root, requested=True, function_rva=0x1000)
+                self.assertEqual(r["ghidra"]["status"], "failed")
+                self.assertIn("RVA", r["ghidra"]["reason"])
+                self.assertEqual(r["ghidra"]["functions"], [])
+
     def test_unavailable_preserves_quick_report_and_exports_rating(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"DECOMPAI_DB_CONFIG": "", "DECOMPAI_GHIDRA_HOME": ""}):
             r, out = analyze(ROOT / "examples/pid-x86.exe", Path(tmp), deep=True)
@@ -306,6 +341,66 @@ class GhidraFailureTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("DECOMPAI_TEST_GHIDRA") == "1", "optional installed Ghidra")
 class GhidraIntegrationTests(unittest.TestCase):
+    def test_on_demand_code_for_both_architectures_and_exact_entry(self):
+        import hashlib
+        for name in ("pid-x86", "pid"):
+            sample = ROOT / ("examples/" + name + ".exe")
+            for rva in (0x1000, 0x1001):
+                with self.subTest(sample=name, rva=rva), tempfile.TemporaryDirectory() as tmp:
+                    r = dict(sha256=hashlib.sha256(sample.read_bytes()).hexdigest(),
+                             pe={"architecture": "x86" if name == "pid-x86" else "AMD64"},
+                             stages={}, warnings=[], limits=[])
+                    ghidra.analyze(sample, r, Path(tmp), requested=True, function_rva=rva)
+                    result = r["ghidra"]
+                    if rva == 0x1001:
+                        self.assertEqual(result["status"], "failed", result)
+                        self.assertIn("не найдена", result["reason"])
+                        self.assertEqual(result["functions"], [])
+                    else:
+                        self.assertEqual(result["status"], "completed", result)
+                        fn, = result["functions"]
+                        self.assertEqual(fn["rva"], rva)
+                        self.assertTrue(fn["assembly"])
+                        self.assertIn("GetCurrentProcessId", fn["decompiled"])
+
+    def test_large_graph_has_no_automatic_code_but_selected_function_does(self):
+        import importlib.util
+        import subprocess
+        if importlib.util.find_spec("ziglang") is None:
+            self.skipTest("optional ziglang fixture compiler")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"DECOMPAI_DB_CONFIG": ""}):
+            root = Path(tmp)
+            source = root / "many.c"
+            source.write_text("\n".join(
+                f"__attribute__((noinline)) int f{i}(int x) {{ return x + {i + 1}; }}" for i in range(12))
+                + "\nvoid entry(void) { volatile int x = 0;\n"
+                + "\n".join(f"x = f{i}(x);" for i in range(12)) + "\n}")
+            sample = root / "many.exe"
+            built = subprocess.run([sys.executable, "-m", "ziglang", "cc", "-target", "x86_64-windows-gnu",
+                "-O0", "-nostdlib", "-fno-stack-protector", "-Wl,--entry,entry", "-Wl,--subsystem,console",
+                str(source), str(ROOT / "examples/src/startup.c"), "-o", str(sample)], capture_output=True)
+            self.assertEqual(built.returncode, 0, built.stderr.decode(errors="replace"))
+            r, _ = analyze(sample, root / "out", deep=True)
+            self.assertEqual(r["ghidra"]["status"], "completed", r["ghidra"])
+            self.assertGreater(len(r["ghidra"]["functions"]), 8, r["ghidra"])
+            self.assertTrue(r["ghidra"]["call_graph"]["edges"])
+            for fn in r["ghidra"]["functions"]:
+                self.assertNotIn("assembly", fn)
+                self.assertNotIn("decompiled", fn)
+                self.assertNotIn("decompile_error", fn)
+            self.assertNotIn("decompiled_functions", r["ghidra"])
+            fn = r["ghidra"]["functions"][-1]
+            target_dir = root / "selected"
+            target_dir.mkdir()
+            selected = dict(sha256=r["sha256"], pe=r["pe"], stages={}, warnings=[], limits=[])
+            ghidra.analyze(sample, selected, target_dir, requested=True, function_rva=fn["rva"])
+            result = selected["ghidra"]
+            self.assertEqual(result["status"], "completed", result)
+            code, = result["functions"]
+            self.assertEqual(code["rva"], fn["rva"])
+            self.assertTrue(code["assembly"])
+            self.assertTrue(code["decompiled"])
+
     def test_benign_debugger_probe_produces_scored_call_evidence(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"DECOMPAI_DB_CONFIG": ""}):
             root = Path(tmp)
@@ -330,7 +425,7 @@ class GhidraIntegrationTests(unittest.TestCase):
             self.assertEqual((edge["source"], edge["sites"]), (matched["id"], [ev["rva"]]))
             self.assertEqual(r["verdict"], "требует проверки")
 
-    def test_real_native_x86_and_x64_calls_and_decompilation(self):
+    def test_real_native_x86_and_x64_graph_without_function_code(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"DECOMPAI_DB_CONFIG": ""}):
             for name, language in (("pid-x86", "x86:LE:32:default"), ("pid", "x86:LE:64:default")):
                 with self.subTest(architecture=name):
@@ -339,13 +434,13 @@ class GhidraIntegrationTests(unittest.TestCase):
                     self.assertEqual(deep["status"], "completed", deep.get("log_tail"))
                     self.assertEqual(deep["language"], language)
                     self.assertEqual(deep["sample_sha256"], r["sha256"])
-                    self.assertTrue(any("GetCurrentProcessId" in f.get("decompiled", "") for f in deep["functions"]))
+                    for fn in deep["functions"]:
+                        self.assertNotIn("assembly", fn)
+                        self.assertNotIn("decompiled", fn)
+                        self.assertNotIn("decompile_error", fn)
+                    self.assertNotIn("decompiled_functions", deep)
                     call = next(c for f in deep["functions"] for c in f["calls"] if c["name"] == "GetCurrentProcessId")
                     self.assertTrue(call["external"])
-                    fn = next(f for f in deep["functions"] if call in f["calls"])
-                    listing = {line["rva"]: line["asm"] for line in fn["assembly"]}
-                    self.assertIn("CALL", listing[call["rva"]].upper())
-                    self.assertFalse(fn["assembly_truncated"])
                     self.assertEqual(r["heuristic"]["score"], 0)
                     graph = deep["call_graph"]
                     self.assertEqual(graph["mode"], "resolved")

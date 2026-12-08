@@ -93,6 +93,9 @@ def describe(report):
     evidence = {e["id"]: e for e in report["evidence"]}
     for finding in report["findings"]:
         lines.extend(["", f"{finding['id']}  {safe(finding['rule'])}  {safe(finding['description'])}"])
+        original = finding.get("metadata", {}).get("description")
+        if original and original != finding["description"]:
+            lines.append("Описание автора правила: " + safe(original))
         labels = [f"{cl['name']} ({cl['confidence']})" for cl in report["classes"]
                   if finding["id"] in cl["finding_ids"]]
         lines.append("Класс по находке: " + (", ".join(labels) or "не установлен")

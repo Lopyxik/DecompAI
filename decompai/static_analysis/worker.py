@@ -12,6 +12,7 @@ from .pe import InputError, extract_strings, locate, mapped_section, parse_heade
 from ..correlation.trace import attach_trace
 from .certificates import extract_certificates, verify_signature
 from .properties import inspect_properties
+from .yara_descriptions import describe_rule
 
 INFORMATION_RULE_FILES = {
     "packer_compiler_signatures.yar", "peid.yar", "crypto_signatures.yar",
@@ -62,7 +63,7 @@ def record_matches(data, report, matches, external):
         rule_file = external.get(match.namespace, match.namespace)
         kind = "information" if Path(rule_file).name in INFORMATION_RULE_FILES else "heuristic"
         fields["rule_file"] = rule_file
-        description = str(metadata.get("description") or "Совпало внешнее правило " + match.rule)
+        description = describe_rule(match.rule, metadata, rule_file)
         if not refs:
             refs.append(add_evidence(report, "yara", "Условие правила " + match.rule + " выполнено.",
                                      type="file", asm_reason="Правило сработало по свойствам файла."))

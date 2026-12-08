@@ -26,6 +26,8 @@ let sandboxMode = false;
 let sandboxReady = false;
 let sandboxEventsCache = {runId: null, events: []};
 let engine = null;
+let functionJob = null;
+const functionErrors = new Map();
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -51,6 +53,7 @@ function usePanel(id) {
   }
 }
 for (const tab of document.querySelectorAll(".tab")) tab.onclick = () => usePanel(tab.dataset.panel);
+for (const link of document.querySelectorAll('a[href="#stages"]')) link.onclick = () => usePanel("detection");
 
 function nativePE() {
   return ["x86", "AMD64"].includes(report?.pe?.architecture);
@@ -83,15 +86,6 @@ function showStages() {
   byId("stage-summary").textContent = stageNames.length + " этапов";
 }
 
-function sourceLink(label, address) {
-  const link = element("a", label);
-  if (address.startsWith("https://")) {
-    link.href = address;
-    link.target = "_blank";
-    link.rel = "noreferrer";
-  }
-  return link;
-}
 function jumpToFinding(id) {
   usePanel("evidence");
   const node = byId("proof-" + id);
@@ -213,8 +207,6 @@ function showEvidence() {
     title.append(element("span", finding.strength, "tag"));
     const body = element("div", undefined, "finding-body");
     body.append(element("p", finding.description));
-    if (finding.source) body.append(finding.source.startsWith("https://")
-      ? sourceLink("Источник правила ↗", finding.source) : element("small", finding.source));
     for (const ref of finding.evidence_ids) {
       const ev = evidence.get(ref);
       const proof = element("div", undefined, "proof");
@@ -286,17 +278,96 @@ function showHeuristic() {
   updateAnalyzeButton();
 }
 
+function renderFunctionCode(parent, fn) {
+  if (fn?.assembly?.length) {
+    const listing = element("details", undefined, "detail-group");
+    listing.append(element("summary", fn.assembly_truncated ? "ASM · первые " + fn.assembly.length + " инструкций" : "ASM"),
+      element("pre", fn.assembly.map(line => hex(line.rva) + "  " + line.asm).join("\n")));
+    parent.append(listing);
+  }
+  if (fn?.decompiled) {
+    const code = element("details", undefined, "detail-group");
+    code.append(element("summary", fn.decompiled_truncated ? "C-псевдокод · сокращён" : "C-псевдокод"), element("pre", fn.decompiled));
+    parent.append(code);
+  } else parent.append(empty(fn?.decompile_error || "C-псевдокод ещё не получен. Запросите декомпиляцию этой функции."));
+}
+
+function paintFunctionRequest(slot) {
+  const rva = Number(slot.dataset.rva);
+  const result = report?.ghidra?.function_details?.[rva];
+  const fn = result?.functions?.[0] || report?.ghidra?.functions?.find(item => item.rva === rva);
+  slot.replaceChildren();
+  const button = element("button", functionJob === rva ? "Декомпилируем…" : result ? "Повторить декомпиляцию" : "Декомпилировать по RVA", "proof-link");
+  button.disabled = busy || !selectedFile || !engine?.available;
+  button.hidden = result?.status === "completed";
+  button.onclick = () => decompileFunction(rva);
+  slot.append(button);
+  const status = element("p", functionJob === rva ? "Получаем ASM и C-псевдокод выбранной функции. До 120 секунд."
+    : functionErrors.get(rva) || result?.reason || "");
+  status.setAttribute("role", "status");
+  slot.append(status);
+  if (result) detailList(slot, "Ограничения декомпиляции", result.limits || []);
+  if (result?.log_tail) detailList(slot, "Протокол Ghidra", [result.log_tail]);
+  renderFunctionCode(slot, fn);
+}
+
+function mountFunctionRequest(parent, node) {
+  if (node.kind === "api" || !Number.isInteger(node.rva)) return;
+  const slot = element("div", undefined, "function-request");
+  slot.dataset.rva = node.rva;
+  parent.append(slot);
+  paintFunctionRequest(slot);
+}
+
+function refreshFunctionRequests() {
+  document.querySelectorAll(".function-request").forEach(paintFunctionRequest);
+}
+
+async function decompileFunction(rva) {
+  if (busy || !report || !selectedFile) return;
+  const original = report;
+  busy = true;
+  functionJob = rva;
+  functionErrors.delete(rva);
+  byId("browse").disabled = true;
+  showHeuristic();
+  refreshFunctionRequests();
+  try {
+    const response = await fetch("/api/decompile", {method: "POST", headers: {
+      "Content-Type": "application/octet-stream", "X-Report-Id": original.run_id,
+      "X-Function-RVA": hex(rva),
+    }, body: selectedFile});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Не удалось получить код функции.");
+    if (report === original) {
+      original.ghidra.function_details ||= {};
+      original.ghidra.function_details[rva] = result;
+    }
+  } catch (err) {
+    functionErrors.set(rva, err instanceof TypeError ? "Связь с анализатором прервана. Повторите запрос." : err.message);
+  } finally {
+    busy = false;
+    functionJob = null;
+    byId("browse").disabled = false;
+    showHeuristic();
+    refreshFunctionRequests();
+  }
+}
+
 function showGhidra() {
   const body = byId("ghidra-content");
   body.replaceChildren();
   const deep = report?.ghidra;
-  if (!deep) return body.append(empty("Загрузите файл и выберите «Углублённый анализ». Здесь появятся функции, вызовы и псевдокод."));
+  if (!deep) return body.append(empty("Загрузите файл и выберите «Углублённый анализ». Здесь появится граф вызовов. Код выбранной функции можно получить по кнопке «Декомпилировать по RVA»."));
   body.append(element("p", deep.reason, "notice"));
+  if (deep.cache?.status === "hit") body.append(empty("Результат Ghidra загружен из БД: " + deep.elapsed_seconds + " с. Повторный запуск Ghidra не потребовался."));
+  if (deep.cache?.status === "saved") body.append(empty("Список функций и связи вызовов сохранены в БД для повторного анализа."));
+  if (deep.cache?.status === "unavailable") body.append(empty("Кэш Ghidra в БД недоступен. Результат текущего анализа сохранён в отчёте."));
   if (deep.function_count != null) {
     body.append(empty("Всего функций с учётом внешних: " + deep.function_count + " · разобрано функций в файле: " + deep.exported_functions
-      + " · декомпилировано: " + (deep.decompiled_functions || 0) + " · разрешённых ссылок вызова: " + (deep.call_count ?? "—")
+      + " · разрешённых ссылок вызова: " + (deep.call_count ?? "—")
       + " · неразрешённых вызовов: " + deep.unresolved_calls));
-    body.append(empty("Псевдокод восстановлен из машинного кода. Ссылки вызовов не доказывают выполнение и значения аргументов."));
+    body.append(empty("ASM и C-псевдокод доступны по кнопке «Декомпилировать по RVA» в карточке функции. Ссылки вызовов не доказывают выполнение и значения аргументов."));
   }
   detailList(body, "Ограничения Ghidra", deep.limits || []);
   if (deep.log_tail) detailList(body, "Протокол ошибки Ghidra", [deep.log_tail]);
@@ -308,14 +379,7 @@ function showGhidra() {
     card.append(element("summary", fn.name + " · RVA " + hex(fn.rva) + " · " + fn.calls.length + " ссылок вызовов"));
     const content = element("div", undefined, "finding-body");
     detailList(content, "Вызовы", fn.calls.map(c => hex(c.rva) + " → " + (c.library ? c.library + "!" : "") + c.name));
-    if (fn.assembly?.length) {
-      const listing = element("details", undefined, "detail-group");
-      listing.append(element("summary", fn.assembly_truncated ? "ASM · первые 256 инструкций" : "ASM"),
-        element("pre", fn.assembly.map(line => hex(line.rva) + "  " + line.asm).join("\n")));
-      content.append(listing);
-    }
-    if (fn.decompiled) content.append(element("pre", fn.decompiled));
-    else content.append(empty(fn.decompile_error || "Функция не вошла в выборку декомпиляции (до 8 функций)."));
+    mountFunctionRequest(content, fn);
     card.append(content);
     body.append(card);
   }
@@ -712,6 +776,7 @@ async function analyzeFiles(files, mode = "quick") {
   const useSandbox = mode === "deep" && byId("sandbox-optin").checked && sandboxReady;
   const previous = mode === "deep" ? report : null;
   selectedFile = file;
+  functionErrors.clear();
   deepMode = mode === "deep";
   sandboxMode = useSandbox;
   report = null;
@@ -768,7 +833,7 @@ byId("copy").onclick = async () => {
 
 updateReport();
 fetch("/api/engine").then(r => { if (!r.ok) throw new Error(); return r.json(); })
-  .then(value => { engine = value; showHeuristic(); })
+  .then(value => { engine = value; showHeuristic(); refreshFunctionRequests(); })
   .catch(() => { engine = {available: false}; showHeuristic(); });
 fetch("/api/sandbox").then(r => { if (!r.ok) throw new Error(); return r.json(); })
   .then(value => {

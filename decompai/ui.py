@@ -12,6 +12,7 @@ from .pipeline import analyze
 from .sandbox.emulator import check_environment
 from .static_analysis.supervisor import MAX_BYTES
 from .ghidra import availability
+from .ghidra.functions import decompile, load_request
 
 WEB = Path(__file__).with_name("web")
 ASSETS = {
@@ -111,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local_request():
             return
-        if self.path != "/api/analyze":
+        if self.path not in ("/api/analyze", "/api/decompile"):
             return self.error(404, "Неизвестная операция.")
         if self.headers.get("Content-Type") != "application/octet-stream":
             return self.error(415, "Ожидаются байты одного файла.")
@@ -123,6 +124,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(400, "Некорректный размер запроса.")
         if size > MAX_BYTES:
             return self.error(413, "Файл превышает лимит 32 МиБ.")
+        function_request = self.path == "/api/decompile"
+        if function_request:
+            try:
+                original, rva = load_request(self.server.out, self.headers.get("X-Report-Id", ""),
+                                             self.headers.get("X-Function-RVA", ""))
+            except FileNotFoundError:
+                return self.error(404, "Исходный отчёт недоступен. Повторите углублённый анализ.")
+            except (ValueError, OSError):
+                return self.error(400, "Отчёт или RVA недоступны. Выберите внутреннюю функцию из углублённого отчёта.")
         if self.headers.get("X-Analysis-Profile", "standard") != "standard":
             return self.error(400, "Неизвестный профиль анализа.")
         mode = self.headers.get("X-Analysis-Mode", "quick")
@@ -134,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
         if sandbox == "1" and mode != "deep":
             return self.error(400, "Песочница доступна только вместе с углублённым анализом.")
         filename = unquote(self.headers.get("X-File-Name", "")).replace("\\", "/").split("/")[-1]
-        if not filename or len(filename) > 255 or not filename.isprintable():
+        if not function_request and (not filename or len(filename) > 255 or not filename.isprintable()):
             return self.error(400, "Некорректное имя файла.")
         if not self.server.analysis_slot.acquire(blocking=False):
             return self.error(409, "Идёт другой анализ. Повторите загрузку после его завершения.")
@@ -149,8 +159,17 @@ class Handler(BaseHTTPRequestHandler):
                             return self.error(400, "Загрузка файла прервана.")
                         stream.write(block)
                         remaining -= len(block)
-                report, _ = analyze(path, self.server.out, display_name=filename,
-                                    deep=mode == "deep", sandbox=sandbox == "1")
+                if function_request:
+                    # Reload under the shared slot so concurrent requests cannot
+                    # overwrite function code saved by an earlier request.
+                    original, rva = load_request(self.server.out, self.headers.get("X-Report-Id", ""),
+                                                 self.headers.get("X-Function-RVA", ""))
+                    report = decompile(path, original, rva, Path(tmp), self.server.out)
+                else:
+                    report, _ = analyze(path, self.server.out, display_name=filename,
+                                        deep=mode == "deep", sandbox=sandbox == "1")
+        except ValueError as exc:
+            return self.error(400, str(exc))
         except OSError:
             return self.error(500, "Не удалось прочитать загрузку или сохранить отчёт.")
         except Exception as exc:  # Unexpected analyzer failure must still answer the page.

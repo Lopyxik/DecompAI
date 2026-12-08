@@ -81,7 +81,8 @@ def connect(config=None, importing=False):
 
 def initialize(config):
     with connect(config, importing=True) as conn:
-        conn.execute(SCHEMA)
+        from .ghidra_cache import SCHEMA as GHIDRA_CACHE_SCHEMA
+        conn.execute(SCHEMA + GHIDRA_CACHE_SCHEMA)
 
 
 def setup(config):
