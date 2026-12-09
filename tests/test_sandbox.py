@@ -443,7 +443,8 @@ class IntegrationTests(unittest.TestCase):
             result = run_sandbox(EXAMPLES / "empty.exe", tmp,
                                  SandboxOptions(timeout=30, memory_mb=512))
             directory = Path(result.directory)
-            self.assertEqual(result.report["status"], "completed")
+            self.assertEqual(result.report["status"], "completed",
+                             str(result.report.get("errors")))
             self.assertGreaterEqual(result.report["event_count"], 1)
             self.assertTrue((directory / "sandbox.json").is_file())
             self.assertTrue((directory / "events.jsonl").is_file())
@@ -462,7 +463,8 @@ class IntegrationTests(unittest.TestCase):
             result = run_sandbox(EXAMPLES / "file.exe", tmp,
                                  SandboxOptions(timeout=30, api_calls=1))
             directory = Path(result.directory)
-            self.assertEqual(result.report["status"], "limit")
+            self.assertEqual(result.report["status"], "limit",
+                             str(result.report.get("errors")))
             self.assertTrue(result.report["partial"])
             self.assertEqual(result.report["execution_limit"]["type"], "api_call_limit")
             summary = (directory / "summary.txt").read_text(encoding="utf-8")
