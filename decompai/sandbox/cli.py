@@ -73,11 +73,24 @@ def _show(args):
             print(summary.read_text(encoding="utf-8", errors="replace"), end="")
             return 0
     anti = report.get("anti_analysis") or {}
+    limit = report.get("execution_limit") or {}
+    status = str(report.get("status", ""))
+    if limit:
+        status += " (остановлено по лимиту"
+        if limit.get("type"):
+            status += ": " + str(limit["type"])
+        if limit.get("api"):
+            status += ", последний API: " + str(limit["api"])
+        status += "; результаты частичные)"
+    elif report.get("partial"):
+        status += " (результаты частичные)"
     print("Файл: " + str(report.get("filename", "")))
     print("SHA-256: " + str(report.get("sha256", "")))
-    print("Статус: " + str(report.get("status", "")))
+    print("Статус: " + status)
     print("Событий: %s | API: %s" % (report.get("event_count", 0), report.get("api_calls", 0)))
     print("Анти-анализ: " + (
+        "недостаточно данных"
+        if anti.get("data_status") == "insufficient" else
         "возможно (%s)" % anti.get("confidence") if anti.get("suspected")
         else "не обнаружено"
     ))

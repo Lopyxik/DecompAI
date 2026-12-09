@@ -136,6 +136,37 @@ class SandboxPipelineTests(unittest.TestCase):
         self.assertIn("PE x86/x64", report["sandbox"]["reason"])
         runner.assert_not_called()
 
+    def test_sandbox_limit_is_reported_as_partial(self):
+        result = SimpleNamespace(directory="", report={
+            "schema_version": 1, "run_id": "c" * 32, "status": "limit",
+            "partial": True, "data_status": "sufficient",
+            "execution_limit": {"type": "api_call_limit", "limit": 1,
+                                "api": "kernel32.CreateFileW"},
+            "runtime_seconds": 0.1, "event_count": 5, "api_calls": 2,
+            "counts": {"api": 2, "file": 2}, "anti_analysis": {"suspected": False},
+            "warnings": [], "errors": [],
+        })
+        with patch("decompai.sandbox.emulator.run_sandbox", return_value=result):
+            report, _ = analyze(EXAMPLES / "empty.exe", self.out, sandbox=True)
+        sandbox = report["sandbox"]
+        self.assertEqual(sandbox["status"], "limit")
+        self.assertIn("остановлена по лимиту", sandbox["reason"])
+        self.assertIn("результаты частичные", sandbox["reason"])
+        self.assertIn("api_call_limit", sandbox["reason"])
+
+    def test_sandbox_start_failure_is_insufficient_data(self):
+        from decompai.sandbox.backend import SandboxError
+        with patch("decompai.sandbox.emulator.run_sandbox",
+                   side_effect=SandboxError("Speakeasy недоступен")):
+            report, _ = analyze(EXAMPLES / "empty.exe", self.out, sandbox=True)
+        sandbox = report["sandbox"]
+        self.assertEqual(sandbox["status"], "failed")
+        self.assertFalse(sandbox["execution_started"])
+        self.assertEqual(sandbox["data_status"], "insufficient")
+        self.assertEqual(sandbox["anti_analysis"]["data_status"], "insufficient")
+        self.assertEqual(sandbox["anti_analysis"]["summary"], "Недостаточно данных")
+        self.assertIn("Недостаточно", sandbox["reason"])
+
 
 class VersionTests(unittest.TestCase):
     def test_source_checkout_falls_back_to_package_version(self):

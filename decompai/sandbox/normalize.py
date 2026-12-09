@@ -74,7 +74,15 @@ UNSUPPORTED_MARKERS = (
     "unsupported", "not supported", "unimplemented", "invalid instruction",
     "invalid_instruction", "unsupported_cpu_feature", "unknown api",
 )
-LIMIT_MARKERS = ("timeout", "api_loop_limit", "instruction_limit", "memory_limit")
+LIMIT_ERROR_TYPES = {
+    "per_run_time_limit", "total_time_limit", "instruction_limit",
+    "api_call_limit", "api_loop_limit", "memory_limit",
+    "parent_timeout", "parent_memory_limit",
+}
+LIMIT_MARKERS = (
+    "timeout", "per_run_time_limit", "total_time_limit", "api_call_limit",
+    "api_loop_limit", "instruction_limit", "memory_limit",
+)
 
 
 def _text(value: Any, limit: int = 512) -> str:
@@ -242,6 +250,58 @@ def _error_text(report: Dict[str, Any]) -> str:
     return " ".join(parts).lower()
 
 
+def _limit_error(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Return the first raw run error that stopped emulation at a limit."""
+    for item in _error_items(report):
+        kind = str(item.get("type") or "").strip().lower()
+        if kind in LIMIT_ERROR_TYPES:
+            return item
+    return None
+
+
+def _limit_text(item: Dict[str, Any]) -> str:
+    kind = _text(item.get("type"), 128) or "execution_limit"
+    parts = ["Эмуляция остановлена по лимиту " + kind]
+    value = as_int(item.get("limit"))
+    if value is not None:
+        parts.append("значение %d" % value)
+    api = _text(item.get("last_api") or item.get("api_name"), 256)
+    if api:
+        parts.append("последний API: " + api)
+    return ", ".join(parts) + "."
+
+
+def _execution_limit(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    item = _limit_error(report)
+    if item is None:
+        return None
+    kind = _text(item.get("type"), 128).lower()
+    return {
+        "type": kind,
+        "limit": as_int(item.get("limit")),
+        "api": _text(item.get("last_api") or item.get("api_name"), 256) or None,
+        "pc": _addr(item.get("pc")),
+        "message": _text(item.get("message"), 512) or _limit_text(item),
+    }
+
+
+def _execution_started(report: Dict[str, Any]) -> bool:
+    """Whether Speakeasy produced evidence that the program actually ran."""
+    for run in report.get("runs") or []:
+        if not isinstance(run, dict):
+            continue
+        events = run.get("events")
+        if isinstance(events, list) and events:
+            return True
+        if as_int(run.get("api_call_count"), 0) or as_int(run.get("instruction_count"), 0):
+            return True
+        error = run.get("error")
+        if isinstance(error, dict) \
+                and str(error.get("type") or "").strip().lower() in LIMIT_ERROR_TYPES:
+            return True
+    return False
+
+
 def _api_calls(report: Dict[str, Any]) -> int:
     total = 0
     for run in report.get("runs") or []:
@@ -282,13 +342,54 @@ def _matching_apis(events: List[Dict[str, Any]], needles: Tuple[str, ...]) -> Li
 
 
 def anti_analysis(report: Dict[str, Any], events: List[Dict[str, Any]],
-                  counts: Dict[str, int], api_calls: int, runtime: float) -> Dict[str, Any]:
+                  counts: Dict[str, int], api_calls: int, runtime: float,
+                  started: bool = True) -> Dict[str, Any]:
     interactions = _interaction_count(counts)
     timing = _matching_apis(events, TIMING_APIS)
     probing = _matching_apis(events, PROBING_APIS)
     error_text = _error_text(report)
     unsupported = any(marker in error_text for marker in UNSUPPORTED_MARKERS)
     limit_hit = any(marker in error_text for marker in LIMIT_MARKERS)
+    caveats = [
+        "Speakeasy — эмулятор, а не настоящая Windows; часть API, упаковщиков и инструкций не поддерживается.",
+        "Отсутствие событий не доказывает безопасность: образец мог не запуститься или использовать неподдерживаемую функцию.",
+        "Сеть имитируется: реальные DNS-запросы и соединения с интернетом не выполняются.",
+    ]
+    if unsupported:
+        caveats.append("Ошибки unsupported_api и unsupported_cpu_feature относятся к ограничениям эмулятора, "
+                       "а не обязательно к защите от анализа.")
+    if limit_hit:
+        caveats.append("Достигнутый лимит мог скрыть часть поведения; при необходимости увеличьте тайм-аут или лимит API.")
+
+    # A missing emulator or a program that never started says nothing about the
+    # sample's behaviour.  Keep that separate from an anti-analysis verdict.
+    if not started:
+        caveats.append("Speakeasy не запустила программу, поэтому поведение образца не наблюдалось.")
+        return {
+            "suspected": False,
+            "confidence": "none",
+            "data_status": "insufficient",
+            "summary": "Недостаточно данных",
+            "reasons": [{
+                "code": "insufficient_data",
+                "message": "Speakeasy не запустила программу; судить об анти-анализе нельзя.",
+                "severity": "caveat",
+            }],
+            "caveats": caveats,
+            "recommendation": "Проверить готовность песочницы и повторить запуск; "
+                              "без выполнения программы поведение не оценено.",
+            "metrics": {
+                "started": False,
+                "interactions": interactions,
+                "api_calls": api_calls,
+                "runtime_seconds": round(runtime, 3),
+                "timing_apis": timing,
+                "probing_apis": probing,
+                "unsupported": unsupported,
+                "limit_reached": limit_hit,
+            },
+        }
+
     reasons: List[Dict[str, str]] = []
 
     def reason(code: str, message: str, severity: str = "info") -> None:
@@ -315,9 +416,10 @@ def anti_analysis(report: Dict[str, Any], events: List[Dict[str, Any]],
     if limit_hit:
         reason("execution_limit", "Эмуляция остановлена по лимиту времени, API или инструкций.", "caveat")
 
-    suspected = interactions == 0 or bool(timing) or bool(probing)
+    # A limit explains the absence of interactions; it is not a sample signal.
+    suspected = (interactions == 0 and not limit_hit) or bool(timing) or bool(probing)
     if suspected:
-        if interactions == 0 and api_calls >= 10 and runtime >= 1.0:
+        if interactions == 0 and not limit_hit and api_calls >= 10 and runtime >= 1.0:
             confidence = "medium"
         elif timing and probing:
             confidence = "medium"
@@ -326,20 +428,11 @@ def anti_analysis(report: Dict[str, Any], events: List[Dict[str, Any]],
     else:
         confidence = "none"
 
-    caveats = [
-        "Speakeasy — эмулятор, а не настоящая Windows; часть API, упаковщиков и инструкций не поддерживается.",
-        "Отсутствие событий не доказывает безопасность: образец мог не запуститься или использовать неподдерживаемую функцию.",
-        "Сеть имитируется: реальные DNS-запросы и соединения с интернетом не выполняются.",
-    ]
-    if unsupported:
-        caveats.append("Ошибки unsupported_api и unsupported_cpu_feature относятся к ограничениям эмулятора, "
-                       "а не обязательно к защите от анализа.")
-    if limit_hit:
-        caveats.append("Достигнутый лимит мог скрыть часть поведения; при необходимости увеличьте тайм-аут или лимит API.")
-
     return {
         "suspected": suspected,
         "confidence": confidence,
+        "data_status": "sufficient",
+        "summary": "возможно" if suspected else "не обнаружено",
         "reasons": reasons,
         "caveats": caveats,
         "recommendation": (
@@ -348,6 +441,7 @@ def anti_analysis(report: Dict[str, Any], events: List[Dict[str, Any]],
             "Просмотреть events.jsonl и при необходимости повторить запуск с профилем --deep."
         ),
         "metrics": {
+            "started": True,
             "interactions": interactions,
             "api_calls": api_calls,
             "runtime_seconds": round(runtime, 3),
@@ -386,11 +480,25 @@ def _top_apis(events: List[Dict[str, Any]], limit: int = 8) -> List[Tuple[str, i
 def build_summary(sandbox: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
     anti = sandbox.get("anti_analysis") or {}
     counts = sandbox.get("counts") or {}
+    status = _text(sandbox.get("status"))
+    limit = sandbox.get("execution_limit") or {}
+    if limit:
+        status += " — эмуляция остановлена по лимиту " \
+            + (_text(limit.get("type"), 128) or "execution_limit")
+        if limit.get("limit") is not None:
+            status += " (значение %s)" % limit.get("limit")
+        if limit.get("api"):
+            status += ", последний API: " + _text(limit.get("api"), 160)
+        status += "; результаты частичные"
+    elif sandbox.get("partial"):
+        status += " — результаты частичные"
+    elif sandbox.get("data_status") == "insufficient":
+        status += " — данных о выполнении программы нет"
     lines = [
         "DecompAI | песочница (эмуляция)",
         "Файл: " + _text(sandbox.get("filename")),
         "SHA-256: " + _text(sandbox.get("sha256") or "не вычислен"),
-        "Статус: " + _text(sandbox.get("status")),
+        "Статус: " + status,
         "Backend: " + _text((sandbox.get("backend") or {}).get("name", "speakeasy"))
         + " (без нативного запуска)",
         "Время эмуляции: %.3f с" % float(sandbox.get("runtime_seconds") or 0),
@@ -435,7 +543,11 @@ def build_summary(sandbox: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
                 "сохранён" if item.get("stored") else "не сохранён",
             ))
     lines.append("")
-    if anti.get("suspected"):
+    if anti.get("data_status") == "insufficient":
+        lines.append("Предупреждение об анти-анализе: недостаточно данных.")
+        for item in anti.get("reasons") or []:
+            lines.append("  - " + _text(item.get("message"), 300))
+    elif anti.get("suspected"):
         lines.append("Предупреждение об анти-анализе: возможно (уверенность: %s)."
                      % anti.get("confidence", "low"))
         for item in anti.get("reasons") or []:
@@ -453,8 +565,65 @@ def build_summary(sandbox: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _valid_sha(value: Any) -> str:
+    text = _text(value, 64).lower()
+    if len(text) == 64 and all(ch in "0123456789abcdef" for ch in text):
+        return text
+    return ""
+
+
+def _trace_modules(report: Dict[str, Any], sha256: str) -> List[Dict[str, Any]]:
+    """Map instruction PCs to the module that owned them during emulation."""
+    modules: List[Dict[str, Any]] = []
+    sample_sha = _valid_sha(sha256)
+    image_base = as_int(report.get("image_base"))
+    sample_path = _text(report.get("path"), 512).replace("/", "\\").lower()
+    sample_name = sample_path.rsplit("\\", 1)[-1] if sample_path else ""
+    for run in report.get("runs") or []:
+        if not isinstance(run, dict):
+            continue
+        memory = run.get("memory")
+        if not isinstance(memory, dict):
+            continue
+        for module in memory.get("modules") or []:
+            if not isinstance(module, dict):
+                continue
+            base = as_int(module.get("base"))
+            size = as_int(module.get("size"), 0) or 0
+            if base is None or base < 0 or size < 0:
+                continue
+            name = _text(module.get("name"), 256)
+            path = _text(module.get("path"), 512)
+            is_sample = (
+                (image_base is not None and base == image_base)
+                or (bool(sample_name) and name.lower() == sample_name)
+                or (bool(sample_path) and path.replace("/", "\\").lower() == sample_path)
+            )
+            modules.append({
+                "base": base,
+                "size": size,
+                "sha256": sample_sha if is_sample else "",
+            })
+    if image_base is not None and image_base >= 0 \
+            and not any(module["base"] == image_base for module in modules):
+        modules.append({"base": image_base, "size": 0, "sha256": sample_sha})
+    return modules
+
+
+def _module_for_pc(modules: List[Dict[str, Any]], pc: int) -> Optional[Dict[str, Any]]:
+    for module in modules:
+        size = module["size"]
+        if size > 0:
+            if module["base"] <= pc < module["base"] + size:
+                return module
+        elif pc == module["base"]:
+            return module
+    return None
+
+
 def build_trace(sha256: str, events: List[Dict[str, Any]], run_id: str,
-                limit: int = 128) -> Dict[str, Any]:
+                limit: int = 128, *, report: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    modules = _trace_modules(report or {}, sha256)
     selected = []
     for ev in events:
         kind = TRACE_KINDS.get((ev.get("type"), ev.get("action")))
@@ -490,6 +659,11 @@ def build_trace(sha256: str, events: List[Dict[str, Any]], run_id: str,
             number = as_int(pc)
             if number is not None and 0 <= number < 2 ** 64:
                 item["instruction_va"] = number
+                module = _module_for_pc(modules, number)
+                if module is not None:
+                    item["module_base"] = module["base"]
+                    if module["sha256"]:
+                        item["module_sha256"] = module["sha256"]
         selected.append(item)
         if len(selected) >= limit:
             break
@@ -547,24 +721,31 @@ def _dropped_files(report: Dict[str, Any],
     return result
 
 
+def _error_entry(item: Dict[str, Any]) -> Dict[str, Any]:
+    kind = _text(item.get("type"), 128)
+    message = _text(item.get("message"), 512)
+    if not message and kind.lower() in LIMIT_ERROR_TYPES:
+        message = _limit_text(item)
+    return {
+        "type": kind,
+        "message": message,
+        "api_name": _text(item.get("api_name"), 256) or None,
+        "last_api": _text(item.get("last_api"), 256) or None,
+        "limit": as_int(item.get("limit")),
+        "pc": _addr(item.get("pc")),
+        "pid": as_int(item.get("pid")),
+        "tid": as_int(item.get("tid")),
+    }
+
+
 def _errors(report: Dict[str, Any],
             extra: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     result = []
     for item in _error_items(report):
-        result.append({
-            "type": _text(item.get("type"), 128),
-            "message": _text(item.get("message"), 512),
-            "api_name": _text(item.get("api_name"), 256) or None,
-            "limit": as_int(item.get("limit")),
-        })
+        result.append(_error_entry(item))
     for item in extra or []:
         if isinstance(item, dict):
-            result.append({
-                "type": _text(item.get("type"), 128),
-                "message": _text(item.get("message"), 512),
-                "api_name": _text(item.get("api_name"), 256) or None,
-                "limit": as_int(item.get("limit")),
-            })
+            result.append(_error_entry(item))
     return result
 
 
@@ -629,7 +810,12 @@ def normalize_report(report: Dict[str, Any], options: SandboxOptions, *,
     if not api_calls:
         api_calls = counts.get("api", 0)
     runtime = _runtime(report, wall_time)
-    anti = anti_analysis(report, events, counts, api_calls, runtime)
+    started = _execution_started(report)
+    limit = _execution_limit(report)
+    if limit is not None and status in ("completed", "failed"):
+        status = "limit"
+    partial = status in ("limit", "timeout", "memory_limit", "partial")
+    anti = anti_analysis(report, events, counts, api_calls, runtime, started=started)
     if status != "completed":
         anti["caveats"].append(
             "Эмуляция завершилась со статусом %s; выводы об анти-анализе ограничены." % status
@@ -637,6 +823,8 @@ def normalize_report(report: Dict[str, Any], options: SandboxOptions, *,
         if not events and anti.get("suspected"):
             anti["suspected"] = False
             anti["confidence"] = "none"
+            anti["data_status"] = "insufficient"
+            anti["summary"] = "Недостаточно данных"
             anti["reasons"].append({
                 "code": "emulation_incomplete",
                 "message": "Запуск не дал событий, поэтому предупреждение об анти-анализе не выставляется.",
@@ -657,6 +845,10 @@ def normalize_report(report: Dict[str, Any], options: SandboxOptions, *,
         "sha256": sha256,
         "size": size,
         "status": status,
+        "partial": partial,
+        "execution_started": started,
+        "data_status": anti.get("data_status", "sufficient"),
+        "execution_limit": limit,
         "backend": {
             "name": "speakeasy",
             "version": backend_version or "unknown",

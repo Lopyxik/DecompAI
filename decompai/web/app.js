@@ -16,7 +16,7 @@ const stageNames = [
 const stateNames = {
   waiting: ["·", "Ожидание"], skipped: ["–", "Пропущено"],
   completed: ["✓", "Выполнено"], partial: ["~", "Частично"], failed: ["!", "Ошибка"],
-  timeout: ["!", "Лимит времени"], limit: ["!", "Лимит ресурсов"], unavailable: ["–", "Недоступно"],
+  timeout: ["!", "Лимит времени"], limit: ["!", "Остановлено по лимиту"], unavailable: ["–", "Недоступно"],
 };
 let report = null;
 let busy = false;
@@ -103,9 +103,18 @@ function jumpToFinding(id) {
   node.scrollIntoView({block: "center"});
 }
 function showDetection() {
-  const suffix = report?.sandbox?.status === "completed"
-    ? " Песочница Speakeasy выполнена."
-    : report?.sandbox?.status === "failed" ? " Песочница Speakeasy завершилась ошибкой."
+  const sandbox = report?.sandbox;
+  const sandboxStatus = sandbox?.status;
+  const insufficient = sandbox?.data_status === "insufficient"
+    || sandbox?.anti_analysis?.data_status === "insufficient";
+  const suffix = sandboxStatus === "completed"
+    ? insufficient ? " Недостаточно данных: песочница не наблюдала выполнение программы."
+      : " Песочница Speakeasy выполнена."
+    : sandboxStatus === "limit" ? " Песочница Speakeasy остановлена по лимиту; результаты частичные."
+    : sandboxStatus === "unavailable" ? " Недостаточно данных: песочница Speakeasy недоступна."
+    : sandboxStatus === "failed" ? (insufficient
+      ? " Недостаточно данных: песочница не наблюдала выполнение программы."
+      : " Песочница Speakeasy завершилась ошибкой.")
     : report?.route === "needs_sandbox" ? " Песочница не запускалась." : "";
   byId("notice").lastElementChild.textContent = report
     ? report.reason + suffix
@@ -502,6 +511,23 @@ function sandboxDescription(event) {
   return sandboxLegacyDescription(event);
 }
 
+function sandboxLimitText(limit) {
+  const names = {
+    api_call_limit: "лимит API-вызовов",
+    api_loop_limit: "лимит повторных API-вызовов",
+    instruction_limit: "лимит инструкций",
+    per_run_time_limit: "лимит времени запуска",
+    total_time_limit: "общий лимит времени",
+    memory_limit: "лимит памяти",
+    parent_timeout: "тайм-аут эмуляции",
+    parent_memory_limit: "лимит памяти процесса",
+  };
+  let text = names[limit.type] || limit.type || "лимит";
+  if (limit.limit != null) text += " · значение " + limit.limit;
+  if (limit.api) text += " · последний API " + limit.api;
+  return text;
+}
+
 function sandboxCanonicalAction(text) {
   let value = String(text || "").trim();
   value = value.split(" → ")[0].trim();
@@ -695,6 +721,9 @@ function showSandbox() {
   const backend = sandbox.backend || {};
   const counts = sandbox.counts || {};
   const anti = sandbox.anti_analysis || {};
+  const antiText = anti.data_status === "insufficient"
+    ? "Недостаточно данных"
+    : anti.suspected ? "возможно · уверенность " + (anti.confidence || "low") : "не обнаружено";
   const values = [
     ["Статус", icon + " " + label],
     ["Backend", backend.name ? backend.name + " " + (backend.version || "") + " · " + (backend.mode || "emulation") : "—"],
@@ -703,8 +732,10 @@ function showSandbox() {
     ["API-вызовы", String(sandbox.api_calls ?? "—")],
     ["Взаимодействия", String(sandbox.interaction_count ?? "—")],
     ["Файлы / реестр / процессы / сеть", [counts.file, counts.registry, counts.process, counts.network].map(v => v ?? 0).join(" / ")],
-    ["Анти-анализ", anti.suspected ? "возможно · уверенность " + (anti.confidence || "low") : "не обнаружено"],
+    ["Анти-анализ", antiText],
   ];
+  if (sandbox.execution_limit) values.push(["Ограничение", sandboxLimitText(sandbox.execution_limit)]);
+  if (sandbox.partial) values.push(["Результаты", "частичные"]);
   if (sandbox.emulator?.arch) values.push(["Архитектура эмулятора", sandbox.emulator.arch]);
   if (sandbox.isolation?.network) values.push(["Сеть", sandbox.isolation.network]);
   const table = element("dl");
@@ -783,12 +814,19 @@ async function analyzeFiles(files, mode = "quick") {
   if (file.size > 32 * 1024 * 1024) return showError("Файл превышает лимит 32 МиБ. Выберите файл меньшего размера.");
   showError("");
   const useSandbox = mode === "deep" && byId("sandbox-optin").checked && sandboxReady;
-  const previous = mode === "deep" ? report : null;
+  const sameFile = Boolean(selectedFile && file && selectedFile.name === file.name
+    && selectedFile.size === file.size
+    && (selectedFile.lastModified === undefined || file.lastModified === undefined
+      || selectedFile.lastModified === file.lastModified));
+  const previous = sameFile ? report : null;
+  const previousMode = reportMode;
+  const previousDeepMode = deepMode;
+  const previousSandboxMode = sandboxMode;
   selectedFile = file;
   functionErrors.clear();
   deepMode = mode === "deep";
   sandboxMode = useSandbox;
-  report = null;
+  if (!sameFile) report = null;
   busy = true;
   byId("browse").disabled = true;
   usePanel("detection");
@@ -809,6 +847,9 @@ async function analyzeFiles(files, mode = "quick") {
     if (mode === "deep") usePanel(useSandbox ? "sandbox-panel" : "ghidra-panel");
   } catch (err) {
     report = previous;
+    reportMode = previousMode;
+    deepMode = previousDeepMode;
+    sandboxMode = previousSandboxMode;
     showError(err instanceof TypeError ? "Связь с локальным анализатором прервана. Повторите загрузку." : err.message);
   } finally {
     clearInterval(timer);

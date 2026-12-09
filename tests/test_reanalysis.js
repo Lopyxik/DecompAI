@@ -64,6 +64,27 @@ test('reanalysis does nothing without a report, file, or while busy', () => {
   assert.equal(h.run('globalThis.calls'), 1);
 });
 
+test('failed reanalysis keeps the previous report and retry available', async () => {
+  let calls = 0;
+  const firstReport = {run_id: 'first', pe: {architecture: 'AMD64'}, findings: [],
+                       stages: {}, classes: [], evidence: []};
+  const h = harness(async () => {
+    calls += 1;
+    if (calls === 1) return {ok: true, json: async () => firstReport};
+    return {ok: false, json: async () => ({error: 'сбой анализа'})};
+  });
+  h.run('engine = {available: true}');
+  await h.run('analyzeFiles([{name: "sample.exe", size: 10}], "quick")');
+  const first = h.run('report');
+  assert.equal(h.run('reportMode'), 'quick');
+
+  await h.run('analyzeFiles([selectedFile], "quick")');
+  assert.equal(h.run('report'), first);
+  assert.equal(h.run('reportMode'), 'quick');
+  h.run('updateAnalyzeButton()');
+  assert.equal(h.elements.get('reanalyze').disabled, false);
+});
+
 test('button stays disabled until a report and the original file are available', () => {
   const h = harness(async () => ({ok: true, json: async () => ({})}));
   h.run('report = null; selectedFile = null; busy = false; reportMode = "quick"; updateAnalyzeButton()');

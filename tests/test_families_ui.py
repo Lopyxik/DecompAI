@@ -127,7 +127,7 @@ class FunctionRequestTests(unittest.TestCase):
         for field in ("verdict", "heuristic", "findings", "evidence"):
             self.assertEqual(saved[field], self.report[field])
         self.assertEqual(saved["ghidra"]["call_graph"], self.report["ghidra"]["call_graph"])
-        self.assertIn("void entry", (self.root / "findings.txt").read_text())
+        self.assertIn("void entry", (self.root / "findings.txt").read_text(encoding="utf-8"))
         self.assertFalse((self.root / "sample.bin").exists())
 
     def test_rejects_foreign_addresses_paths_and_busy_requests(self):

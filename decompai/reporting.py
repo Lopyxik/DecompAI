@@ -64,13 +64,28 @@ def describe(report):
     sandbox = report.get("sandbox") or {}
     if sandbox.get("run_id"):
         anti = sandbox.get("anti_analysis") or {}
+        status = safe(sandbox.get("status", "unknown"))
+        if sandbox.get("execution_limit"):
+            limit = sandbox["execution_limit"]
+            status += " — остановлено по лимиту"
+            if limit.get("type"):
+                status += " " + safe(limit["type"])
+            if limit.get("api"):
+                status += ", последний API: " + safe(limit["api"])
+            status += "; результаты частичные"
+        elif sandbox.get("partial"):
+            status += " — результаты частичные"
+        elif sandbox.get("data_status") == "insufficient":
+            status += " — данных о выполнении нет"
         lines.extend([
             "", "Песочница Speakeasy",
-            "Статус: " + safe(sandbox.get("status", "unknown")),
+            "Статус: " + status,
             "Время эмуляции: %.3f с" % float(sandbox.get("runtime_seconds") or 0),
             "События: %s | API-вызовы: %s" % (
                 sandbox.get("event_count", 0), sandbox.get("api_calls", 0)),
             "Анти-анализ: " + (
+                "недостаточно данных"
+                if anti.get("data_status") == "insufficient" else
                 "возможно (%s)" % safe(anti.get("confidence", "low"))
                 if anti.get("suspected") else "не обнаружено"),
         ])

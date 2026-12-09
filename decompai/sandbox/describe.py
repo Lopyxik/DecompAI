@@ -85,6 +85,274 @@ def _arg_int(args: List[Dict[str, Any]], *names: str) -> Optional[int]:
     return value
 
 
+def _return_value(event: Dict[str, Any]) -> Optional[int]:
+    return as_int(_details(event).get("return_value"))
+
+
+# Success rules for APIs that return a status instead of only data.  A missing
+# return value keeps the neutral wording, so older reports stay readable.
+_RESULT_RULES: Dict[str, str] = {
+    "createfile": "handle",
+    "createfile2": "handle",
+    "writefile": "bool",
+    "writefileex": "bool",
+    "readfile": "bool",
+    "readfileex": "bool",
+    "closehandle": "bool",
+    "deletefile": "bool",
+    "copyfile": "bool",
+    "copyfileex": "bool",
+    "movefile": "bool",
+    "movefileex": "bool",
+    "createdirectory": "bool",
+    "createdirectoryex": "bool",
+    "removedirectory": "bool",
+    "createprocess": "bool",
+    "createprocessasuser": "bool",
+    "createprocessinternal": "bool",
+    "shellexecute": "shellexecute",
+    "shellexecuteex": "bool",
+    "winexec": "winexec",
+    "loadlibrary": "handle",
+    "loadlibraryex": "handle",
+    "freelibrary": "bool",
+    "getprocaddress": "address",
+    "createthread": "handle",
+    "openprocess": "handle",
+    "virtualallocex": "address",
+    "virtualalloc": "address",
+    "writeprocessmemory": "bool",
+    "createremotethread": "handle",
+    "regcreatekey": "error",
+    "regcreatekeyex": "error",
+    "regopenkey": "error",
+    "regopenkeyex": "error",
+    "regsetvalueex": "error",
+    "regqueryvalueex": "error",
+    "regdeletekey": "error",
+    "regdeletekeyex": "error",
+    "regdeletevalue": "error",
+    "regenumkey": "error",
+    "regenumvalue": "error",
+    "reglistsubkeys": "error",
+    "gethostbyname": "address",
+    "getaddrinfo": "error",
+    "dnsquery": "error",
+    "internetopenurl": "handle",
+    "urldownloadtofile": "hresult",
+    "internetopen": "handle",
+    "httpopenrequest": "handle",
+    "httpsendrequest": "bool",
+    "winhttpopenrequest": "handle",
+    "winhttpsendrequest": "bool",
+    "winhttpconnect": "handle",
+    "wsastartup": "error",
+    "socket": "socket",
+    "connect": "socket_error",
+    "send": "socket_bytes",
+    "recv": "socket_bytes",
+    "createtoolhelp32snapshot": "handle",
+    "process32first": "bool",
+    "process32next": "bool",
+    "findwindow": "handle",
+    "getforegroundwindow": "handle",
+    "messagebox": "bool",
+    "createwindowex": "handle",
+    "setwindowtext": "bool",
+    "textout": "bool",
+    "drawtext": "bool",
+    "openscmanager": "handle",
+    "createservice": "handle",
+    "openservice": "handle",
+    "startservice": "bool",
+    "controlservice": "bool",
+    "cryptacquirecontext": "bool",
+    "cryptencrypt": "bool",
+    "cryptdecrypt": "bool",
+    "cryptcreatehash": "bool",
+    "crypthashdata": "bool",
+    "cryptderivekey": "bool",
+    "setcurrentdirectory": "bool",
+    "gettemppath": "length",
+    "getwindowsdirectory": "length",
+    "getsystemdirectory": "length",
+    "getmodulefilename": "length",
+    "getcommandline": "address",
+    "getfileattributes": "file_attributes",
+    "createevent": "handle",
+    "setevent": "bool",
+    "waitforsingleobject": "wait",
+    "getmodulehandle": "handle",
+    "findresource": "handle",
+    "loadresource": "handle",
+    "lockresource": "address",
+    "freeresource": "bool",
+    "getstockobject": "handle",
+    "getobject": "bool",
+    "createfont": "handle",
+    "beginpaint": "handle",
+    "endpaint": "bool",
+    "translatemessage": "bool",
+    "registerclassex": "bool",
+    "adjustwindowrect": "bool",
+    "updatewindow": "bool",
+    "showwindow": "bool",
+    "initcommoncontrols": "none",
+}
+
+# Failure wording is kept in Russian and mirrors the success labels above.  A
+# handler only switches to it when the API returned a value covered by
+# ``_RESULT_RULES``; reports without return values keep the neutral wording.
+_FAILURE_TEXT: Dict[str, str] = {
+    "createfile": "Не удалось открыть файл",
+    "createfile2": "Не удалось открыть файл",
+    "writefile": "Не удалось записать данные в файл",
+    "writefileex": "Не удалось записать данные в файл",
+    "readfile": "Не удалось прочитать данные из файла",
+    "readfileex": "Не удалось прочитать данные из файла",
+    "closehandle": "Не удалось закрыть handle",
+    "deletefile": "Не удалось удалить файл",
+    "copyfile": "Не удалось скопировать файл",
+    "copyfileex": "Не удалось скопировать файл",
+    "movefile": "Не удалось переместить файл",
+    "movefileex": "Не удалось переместить файл",
+    "createdirectory": "Не удалось создать папку",
+    "createdirectoryex": "Не удалось создать папку",
+    "removedirectory": "Не удалось удалить папку",
+    "createprocess": "Не удалось запустить процесс",
+    "createprocessasuser": "Не удалось запустить процесс",
+    "createprocessinternal": "Не удалось запустить процесс",
+    "shellexecute": "Не удалось открыть приложение",
+    "shellexecuteex": "Не удалось открыть приложение",
+    "winexec": "Не удалось запустить процесс",
+    "loadlibrary": "Не удалось загрузить библиотеку",
+    "loadlibraryex": "Не удалось загрузить библиотеку",
+    "freelibrary": "Не удалось выгрузить библиотеку",
+    "getprocaddress": "Не удалось получить адрес функции",
+    "createthread": "Не удалось создать поток",
+    "openprocess": "Не удалось открыть процесс",
+    "virtualallocex": "Не удалось выделить память в процессе",
+    "virtualalloc": "Не удалось выделить память",
+    "writeprocessmemory": "Не удалось записать данные в память процесса",
+    "createremotethread": "Не удалось создать поток в чужом процессе",
+    "regcreatekey": "Не удалось создать раздел реестра",
+    "regcreatekeyex": "Не удалось создать раздел реестра",
+    "regopenkey": "Не удалось открыть раздел реестра",
+    "regopenkeyex": "Не удалось открыть раздел реестра",
+    "regsetvalueex": "Не удалось записать значение реестра",
+    "regqueryvalueex": "Не удалось прочитать значение реестра",
+    "regdeletekey": "Не удалось удалить раздел реестра",
+    "regdeletekeyex": "Не удалось удалить раздел реестра",
+    "regdeletevalue": "Не удалось удалить значение реестра",
+    "regenumkey": "Не удалось прочитать список разделов реестра",
+    "regenumvalue": "Не удалось прочитать список значений реестра",
+    "reglistsubkeys": "Не удалось прочитать подразделы реестра",
+    "gethostbyname": "Не удалось разрешить DNS-имя",
+    "getaddrinfo": "Не удалось выполнить DNS-запрос",
+    "dnsquery": "Не удалось выполнить DNS-запрос",
+    "internetopenurl": "Не удалось открыть URL",
+    "urldownloadtofile": "Не удалось скачать файл",
+    "internetopen": "Не удалось открыть сеанс WinINet",
+    "httpopenrequest": "Не удалось создать HTTP-запрос",
+    "httpsendrequest": "Не удалось отправить HTTP-запрос",
+    "winhttpopenrequest": "Не удалось создать HTTP-запрос",
+    "winhttpsendrequest": "Не удалось отправить HTTP-запрос",
+    "winhttpconnect": "Не удалось подключиться к серверу",
+    "wsastartup": "Не удалось инициализировать сеть",
+    "socket": "Не удалось создать сокет",
+    "connect": "Не удалось подключиться к сети",
+    "send": "Не удалось отправить данные через сокет",
+    "recv": "Не удалось получить данные через сокет",
+    "createtoolhelp32snapshot": "Не удалось создать снимок процессов",
+    "process32first": "Не удалось перечислить процессы",
+    "process32next": "Не удалось перечислить процессы",
+    "findwindow": "Не удалось найти окно",
+    "getforegroundwindow": "Не удалось получить активное окно",
+    "messagebox": "Не удалось показать сообщение",
+    "createwindowex": "Не удалось создать окно",
+    "setwindowtext": "Не удалось изменить заголовок окна",
+    "textout": "Не удалось нарисовать текст",
+    "drawtext": "Не удалось нарисовать текст",
+    "openscmanager": "Не удалось открыть менеджер служб",
+    "createservice": "Не удалось создать службу",
+    "openservice": "Не удалось открыть службу",
+    "startservice": "Не удалось запустить службу",
+    "controlservice": "Не удалось управлять службой",
+    "cryptacquirecontext": "Не удалось инициализировать криптопровайдер",
+    "cryptencrypt": "Не удалось зашифровать данные",
+    "cryptdecrypt": "Не удалось расшифровать данные",
+    "cryptcreatehash": "Не удалось создать хеш",
+    "crypthashdata": "Не удалось добавить данные в хеш",
+    "cryptderivekey": "Не удалось вывести ключ",
+    "setcurrentdirectory": "Не удалось сменить текущую папку",
+    "gettemppath": "Не удалось получить путь к временной папке",
+    "getwindowsdirectory": "Не удалось получить папку Windows",
+    "getsystemdirectory": "Не удалось получить системную папку",
+    "getmodulefilename": "Не удалось получить путь к файлу",
+    "getcommandline": "Не удалось получить командную строку",
+    "getfileattributes": "Не удалось получить атрибуты файла",
+    "createevent": "Не удалось создать событие синхронизации",
+    "setevent": "Не удалось установить событие",
+    "waitforsingleobject": "Не удалось дождаться объекта",
+    "getmodulehandle": "Не удалось получить дескриптор модуля",
+    "findresource": "Не удалось найти ресурс",
+    "loadresource": "Не удалось загрузить ресурс",
+    "lockresource": "Не удалось заблокировать ресурс",
+    "freeresource": "Не удалось освободить ресурс",
+    "getstockobject": "Не удалось получить стандартный объект GDI",
+    "getobject": "Не удалось получить параметры объекта GDI",
+    "createfont": "Не удалось создать шрифт",
+    "beginpaint": "Не удалось начать отрисовку окна",
+    "endpaint": "Не удалось закончить отрисовку окна",
+    "registerclassex": "Не удалось зарегистрировать класс окна",
+    "adjustwindowrect": "Не удалось скорректировать размер окна",
+    "updatewindow": "Не удалось обновить окно",
+    "showwindow": "Не удалось показать окно",
+}
+
+
+def _result_ok(rule: str, value: int) -> bool:
+    if rule == "bool":
+        return value != 0
+    if rule == "handle":
+        return value not in (0, -1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+    if rule == "error":
+        return value == 0
+    if rule == "address":
+        return value != 0
+    if rule == "shellexecute":
+        return value > 32
+    if rule == "winexec":
+        return value > 31
+    if rule == "socket":
+        return value not in (-1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+    if rule == "socket_error":
+        return value not in (-1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+    if rule == "socket_bytes":
+        return value not in (-1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+    if rule == "hresult":
+        return (value & 0xFFFFFFFF) < 0x80000000
+    if rule == "file_attributes":
+        return value not in (-1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+    if rule == "wait":
+        return value not in (-1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+    if rule == "length":
+        return value != 0
+    return True
+
+
+def _result(event: Dict[str, Any], success: str, failure: str) -> str:
+    """Choose the wording for the API result, if its return rule is known."""
+    key = _api_key(_text(event.get("subject"), 256))
+    rule = _RESULT_RULES.get(key) if key else None
+    if rule is None:
+        return success
+    value = _return_value(event)
+    if value is None:
+        return success
+    return success if _result_ok(rule, value) else failure
+
+
 def _size_text(value: Any) -> str:
     number = as_int(value)
     if number is None:
@@ -132,14 +400,14 @@ def _registry_value(args: List[Dict[str, Any]]) -> str:
     return key or name
 
 
-def _file_verb(args: List[Dict[str, Any]]) -> str:
+def _file_verb(args: List[Dict[str, Any]], failed: bool = False) -> str:
     disposition = _arg_text(args, "dwCreationDisposition", "dwcreationdisposition").upper()
     if "CREATE_NEW" in disposition or "CREATE_ALWAYS" in disposition \
             or "OPEN_ALWAYS" in disposition:
-        return "Создал файл"
+        return "Не удалось создать файл" if failed else "Создал файл"
     if "TRUNCATE_EXISTING" in disposition:
-        return "Перезаписал файл"
-    return "Открыл файл"
+        return "Не удалось перезаписать файл" if failed else "Перезаписал файл"
+    return "Не удалось открыть файл" if failed else "Открыл файл"
 
 
 def _file_flags(args: List[Dict[str, Any]]) -> str:
@@ -178,39 +446,52 @@ def _simple(label: str, *names: str) -> Callable[[List[Dict[str, Any]], Dict[str
     def handler(args: List[Dict[str, Any]], event: Dict[str, Any],
                 handles: Dict[int, str]) -> str:
         value = _arg_text(args, *names)
-        return label + (": " + value if value else "")
+        success = label + (": " + value if value else "")
+        key = _api_key(_text(event.get("subject"), 256))
+        failure_label = _FAILURE_TEXT.get(key) if key else None
+        if not failure_label:
+            return success
+        failure = failure_label + (": " + value if value else "")
+        return _result(event, success, failure)
     return handler
 
 
 def _create_file(args: List[Dict[str, Any]], event: Dict[str, Any],
                  handles: Dict[int, str]) -> str:
     path = _arg_text(args, "lpFileName", "lpfilename")
-    verb = _file_verb(args)
     flags = _file_flags(args)
-    text = verb + (": " + path if path else "")
-    return text + (" (" + flags + ")" if flags else "")
+    suffix = (": " + path if path else "") + (" (" + flags + ")" if flags else "")
+    return _result(event, _file_verb(args) + suffix, _file_verb(args, failed=True) + suffix)
 
 
 def _write_file(args: List[Dict[str, Any]], event: Dict[str, Any],
                 handles: Dict[int, str]) -> str:
     size = _size_text(_arg_int(args, "nNumberOfBytesToWrite", "nnumberofbytestowrite"))
     target = _handle_target(_handle_value(args, "hFile", "hfile"), handles)
-    text = "Записал" + (" " + size if size else " данные")
+    handle = "" if target else _arg_text(args, "hFile", "hfile")
+    suffix = ""
     if target:
-        return text + " в файл: " + target
-    handle = _arg_text(args, "hFile", "hfile")
-    return text + (" (handle " + handle + ")" if handle else "")
+        suffix = " в файл: " + target
+    elif handle:
+        suffix = " (handle " + handle + ")"
+    payload = " " + size if size else " данные"
+    return _result(event, "Записал" + payload + suffix,
+                   "Не удалось записать" + payload + suffix)
 
 
 def _read_file(args: List[Dict[str, Any]], event: Dict[str, Any],
                handles: Dict[int, str]) -> str:
     size = _size_text(_arg_int(args, "nNumberOfBytesToRead", "nnumberofbytestoread"))
     target = _handle_target(_handle_value(args, "hFile", "hfile"), handles)
-    text = "Прочитал" + (" " + size if size else " данные")
+    handle = "" if target else _arg_text(args, "hFile", "hfile")
+    suffix = ""
     if target:
-        return text + " из файла: " + target
-    handle = _arg_text(args, "hFile", "hfile")
-    return text + (" (handle " + handle + ")" if handle else "")
+        suffix = " из файла: " + target
+    elif handle:
+        suffix = " (handle " + handle + ")"
+    payload = " " + size if size else " данные"
+    return _result(event, "Прочитал" + payload + suffix,
+                   "Не удалось прочитать" + payload + suffix)
 
 
 def _close_file(args: List[Dict[str, Any]], event: Dict[str, Any],
@@ -218,27 +499,33 @@ def _close_file(args: List[Dict[str, Any]], event: Dict[str, Any],
     handle = _handle_value(args, "hObject", "hobject")
     target = _handle_target(handle, handles)
     if target:
-        return "Закрыл файл: " + target
-    display = _arg_text(args, "hObject", "hobject")
-    return "Закрыл handle" + (": " + display if display else "")
+        success = "Закрыл файл: " + target
+        failure = "Не удалось закрыть файл: " + target
+    else:
+        display = _arg_text(args, "hObject", "hobject")
+        success = "Закрыл handle" + (": " + display if display else "")
+        failure = "Не удалось закрыть handle" + (": " + display if display else "")
+    return _result(event, success, failure)
 
 
 def _copy_file(args: List[Dict[str, Any]], event: Dict[str, Any],
                handles: Dict[int, str]) -> str:
     source = _arg_text(args, "lpExistingFileName", "lpexistingfilename")
     target = _arg_text(args, "lpNewFileName", "lpnewfilename")
-    if source and target:
-        return "Скопировал файл: " + source + " → " + target
-    return "Скопировал файл" + (": " + (source or target) if source or target else "")
+    suffix = (": " + source + " → " + target if source and target
+              else ": " + (source or target) if source or target else "")
+    return _result(event, "Скопировал файл" + suffix,
+                   "Не удалось скопировать файл" + suffix)
 
 
 def _move_file(args: List[Dict[str, Any]], event: Dict[str, Any],
                handles: Dict[int, str]) -> str:
     source = _arg_text(args, "lpExistingFileName", "lpexistingfilename")
     target = _arg_text(args, "lpNewFileName", "lpnewfilename")
-    if source and target:
-        return "Переместил файл: " + source + " → " + target
-    return "Переместил файл" + (": " + (source or target) if source or target else "")
+    suffix = (": " + source + " → " + target if source and target
+              else ": " + (source or target) if source or target else "")
+    return _result(event, "Переместил файл" + suffix,
+                   "Не удалось переместить файл" + suffix)
 
 
 def _create_process(args: List[Dict[str, Any]], event: Dict[str, Any],
@@ -246,72 +533,89 @@ def _create_process(args: List[Dict[str, Any]], event: Dict[str, Any],
     command = _arg_text(args, "lpCommandLine", "lpcommandline",
                         "lpApplicationName", "lpapplicationname",
                         "lpCmdLine", "lpcmdline")
-    return "Запустил процесс" + (": " + command if command else "")
+    suffix = ": " + command if command else ""
+    return _result(event, "Запустил процесс" + suffix,
+                   "Не удалось запустить процесс" + suffix)
 
 
 def _shell_execute(args: List[Dict[str, Any]], event: Dict[str, Any],
                    handles: Dict[int, str]) -> str:
     target = _arg_text(args, "lpFile", "lpfile")
     parameters = _arg_text(args, "lpParameters", "lpparameters")
-    if target and parameters:
-        return "Открыл приложение: " + target + " " + parameters
-    return "Открыл приложение" + (": " + target if target else "")
+    suffix = (": " + target + " " + parameters if target and parameters
+              else ": " + target if target else "")
+    return _result(event, "Открыл приложение" + suffix,
+                   "Не удалось открыть приложение" + suffix)
 
 
 def _open_process(args: List[Dict[str, Any]], event: Dict[str, Any],
                   handles: Dict[int, str]) -> str:
     pid = _arg_int(args, "dwProcessId", "dwprocessid")
-    if pid is not None:
-        return "Открыл процесс PID %d" % pid
-    return "Открыл процесс"
+    suffix = " PID %d" % pid if pid is not None else ""
+    return _result(event, "Открыл процесс" + suffix,
+                   "Не удалось открыть процесс" + suffix)
 
 
 def _virtual_alloc_ex(args: List[Dict[str, Any]], event: Dict[str, Any],
                       handles: Dict[int, str]) -> str:
     size = _size_text(_arg_int(args, "dwSize", "dwsize"))
-    return "Выделил" + (" " + size if size else " память") + " в процессе"
+    suffix = (" " + size if size else " память") + " в процессе"
+    return _result(event, "Выделил" + suffix, "Не удалось выделить" + suffix)
 
 
 def _write_process_memory(args: List[Dict[str, Any]], event: Dict[str, Any],
                           handles: Dict[int, str]) -> str:
     size = _size_text(_arg_int(args, "nSize", "nsize"))
-    return "Записал" + (" " + size if size else " данные") + " в память процесса"
+    suffix = (" " + size if size else " данные") + " в память процесса"
+    return _result(event, "Записал" + suffix, "Не удалось записать" + suffix)
 
 
 def _reg_create(args: List[Dict[str, Any]], event: Dict[str, Any],
                 handles: Dict[int, str]) -> str:
     key = _registry_key(args)
-    return "Создал раздел реестра" + (": " + key if key else "")
+    suffix = ": " + key if key else ""
+    return _result(event, "Создал раздел реестра" + suffix,
+                   "Не удалось создать раздел реестра" + suffix)
 
 
 def _reg_open(args: List[Dict[str, Any]], event: Dict[str, Any],
               handles: Dict[int, str]) -> str:
     key = _registry_key(args)
-    return "Открыл раздел реестра" + (": " + key if key else "")
+    suffix = ": " + key if key else ""
+    return _result(event, "Открыл раздел реестра" + suffix,
+                   "Не удалось открыть раздел реестра" + suffix)
 
 
 def _reg_write(args: List[Dict[str, Any]], event: Dict[str, Any],
                handles: Dict[int, str]) -> str:
     key = _registry_value(args)
-    return "Записал значение реестра" + (": " + key if key else "")
+    suffix = ": " + key if key else ""
+    return _result(event, "Записал значение реестра" + suffix,
+                   "Не удалось записать значение реестра" + suffix)
 
 
 def _reg_read(args: List[Dict[str, Any]], event: Dict[str, Any],
               handles: Dict[int, str]) -> str:
     key = _registry_value(args)
-    return "Прочитал значение реестра" + (": " + key if key else "")
+    suffix = ": " + key if key else ""
+    return _result(event, "Прочитал значение реестра" + suffix,
+                   "Не удалось прочитать значение реестра" + suffix)
 
 
 def _reg_delete_key(args: List[Dict[str, Any]], event: Dict[str, Any],
                     handles: Dict[int, str]) -> str:
     key = _registry_key(args)
-    return "Удалил раздел реестра" + (": " + key if key else "")
+    suffix = ": " + key if key else ""
+    return _result(event, "Удалил раздел реестра" + suffix,
+                   "Не удалось удалить раздел реестра" + suffix)
 
 
 def _reg_delete_value(args: List[Dict[str, Any]], event: Dict[str, Any],
                       handles: Dict[int, str]) -> str:
     key = _registry_value(args)
-    return "Удалил значение реестра" + (": " + key if key else "")
+    suffix = ": " + key if key else ""
+    return _result(event, "Удалил значение реестра" + suffix,
+                   "Не удалось удалить значение реестра" + suffix)
 
 
 def _dns(args: List[Dict[str, Any]], event: Dict[str, Any],
@@ -319,8 +623,9 @@ def _dns(args: List[Dict[str, Any]], event: Dict[str, Any],
     query = _arg_text(args, "name", "pNodeName", "pszName", "lpHostName", "query") \
         or _text(event.get("subject"), 256)
     response = _text(_details(event).get("response"), 256)
-    text = "Запросил DNS" + (": " + query if query else "")
-    return text + (" → " + response if response else "")
+    suffix = (": " + query if query else "") + (" → " + response if response else "")
+    return _result(event, "Запросил DNS" + suffix,
+                   "Не удалось разрешить DNS-имя" + suffix)
 
 
 def _http(args: List[Dict[str, Any]], event: Dict[str, Any],
@@ -342,23 +647,25 @@ def _http(args: List[Dict[str, Any]], event: Dict[str, Any],
         text += ": " + method
     if target:
         text += " " + target
-    return text
+    return _result(event, text, "Не удалось выполнить HTTP-запрос" + (": " + target if target else ""))
 
 
 def _url(args: List[Dict[str, Any]], event: Dict[str, Any],
          handles: Dict[int, str]) -> str:
     value = _arg_text(args, "lpszUrl", "szURL", "url")
-    return "Открыл URL" + (": " + value if value else "")
+    suffix = ": " + value if value else ""
+    return _result(event, "Открыл URL" + suffix, "Не удалось открыть URL" + suffix)
 
 
 def _download(args: List[Dict[str, Any]], event: Dict[str, Any],
               handles: Dict[int, str]) -> str:
     target = _arg_text(args, "szURL", "url")
     destination = _arg_text(args, "szFileName", "filename")
-    text = "Скачал файл"
     if target and destination:
-        return text + ": " + target + " → " + destination
-    return text + (": " + (target or destination) if target or destination else "")
+        suffix = ": " + target + " → " + destination
+    else:
+        suffix = ": " + (target or destination) if target or destination else ""
+    return _result(event, "Скачал файл" + suffix, "Не удалось скачать файл" + suffix)
 
 
 def _sleep(args: List[Dict[str, Any]], event: Dict[str, Any],
@@ -377,34 +684,44 @@ def _message_box(args: List[Dict[str, Any]], event: Dict[str, Any],
                  handles: Dict[int, str]) -> str:
     text = _arg_text(args, "lpText", "lptext")
     caption = _arg_text(args, "lpCaption", "lpcaption")
-    message = "Показал сообщение" + (": " + text if text else "")
-    return message + (" (" + caption + ")" if caption and caption != text else "")
+    suffix = (": " + text if text else "") \
+        + (" (" + caption + ")" if caption and caption != text else "")
+    return _result(event, "Показал сообщение" + suffix,
+                   "Не удалось показать сообщение" + suffix)
 
 
 def _create_window(args: List[Dict[str, Any]], event: Dict[str, Any],
                    handles: Dict[int, str]) -> str:
     name = _arg_text(args, "lpWindowName", "lpwindowname")
     class_name = _arg_text(args, "lpClassName", "lpclassname")
-    text = "Создал окно" + (": " + name if name else "")
-    return text + (" (класс " + class_name + ")" if class_name else "")
+    suffix = (": " + name if name else "") \
+        + (" (класс " + class_name + ")" if class_name else "")
+    return _result(event, "Создал окно" + suffix,
+                   "Не удалось создать окно" + suffix)
 
 
 def _window_text(args: List[Dict[str, Any]], event: Dict[str, Any],
                  handles: Dict[int, str]) -> str:
     text = _arg_text(args, "lpString", "lpstring")
-    return "Изменил заголовок окна" + (": " + text if text else "")
+    suffix = ": " + text if text else ""
+    return _result(event, "Изменил заголовок окна" + suffix,
+                   "Не удалось изменить заголовок окна" + suffix)
 
 
 def _text_out(args: List[Dict[str, Any]], event: Dict[str, Any],
               handles: Dict[int, str]) -> str:
     text = _arg_text(args, "lpString", "lpstring")
-    return "Нарисовал текст" + (": " + text if text else "")
+    suffix = ": " + text if text else ""
+    return _result(event, "Нарисовал текст" + suffix,
+                   "Не удалось нарисовать текст" + suffix)
 
 
 def _wait(args: List[Dict[str, Any]], event: Dict[str, Any],
           handles: Dict[int, str]) -> str:
     milliseconds = _arg_int(args, "dwMilliseconds", "dwmilliseconds")
-    return "Ожидал объект" + (" %d мс" % milliseconds if milliseconds is not None else "")
+    suffix = (" %d мс" % milliseconds) if milliseconds is not None else ""
+    return _result(event, "Ожидал объект" + suffix,
+                   "Не удалось дождаться объекта" + suffix)
 
 
 def _exit_process(args: List[Dict[str, Any]], event: Dict[str, Any],
@@ -417,8 +734,9 @@ def _create_service(args: List[Dict[str, Any]], event: Dict[str, Any],
                     handles: Dict[int, str]) -> str:
     name = _arg_text(args, "lpServiceName", "lpservicename")
     path = _arg_text(args, "lpBinaryPathName", "lpbinpathname")
-    text = "Создал службу" + (": " + name if name else "")
-    return text + (" (" + path + ")" if path else "")
+    suffix = (": " + name if name else "") + (" (" + path + ")" if path else "")
+    return _result(event, "Создал службу" + suffix,
+                   "Не удалось создать службу" + suffix)
 
 
 # Keys are lower-case API names without the trailing A/W.  A trailing A/W is

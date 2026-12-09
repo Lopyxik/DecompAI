@@ -249,7 +249,7 @@ def _execute(path: Path, out: Path, options: SandboxOptions,
         )
         sandbox["peak_rss_bytes"] = peak
         sandbox["worker_returncode"] = guard.child.returncode
-        trace = build_trace(sha256, events, run_id)
+        trace = build_trace(sha256, events, run_id, report=report)
         write_events(staging / "events.jsonl", events)
         write_json(staging / "trace.json", trace)
         (staging / "summary.txt").write_text(build_summary(sandbox, events),

@@ -1,14 +1,18 @@
 import base64
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from decompai.sandbox.backend import SandboxError, SandboxOptions
+from decompai.sandbox.cli import _run
 from decompai.sandbox.describe import DESCRIPTION_LIMIT
 from decompai.sandbox.emulator import check_environment, run_sandbox
 from decompai.sandbox.normalize import build_summary, build_trace, normalize_report
@@ -79,6 +83,30 @@ class EnvironmentTests(unittest.TestCase):
                 run_sandbox(Path(tmp) / "missing.exe", tmp)
 
 
+class CliTests(unittest.TestCase):
+    def _run_with_status(self, status):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "sandbox" / "run"
+            directory.mkdir(parents=True)
+            (directory / "summary.txt").write_text("Статус: " + status + "\n",
+                                                   encoding="utf-8")
+            args = SimpleNamespace(
+                timeout=30, memory_mb=512, api_calls=10, events=100, deep=False,
+                children=False, exports=False, no_dropped=True,
+                file=str(EXAMPLES / "empty.exe"), out=tmp,
+            )
+            result = SimpleNamespace(directory=str(directory),
+                                     report={"status": status})
+            with patch("decompai.sandbox.cli.run_sandbox", return_value=result):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    return _run(args)
+
+    def test_limit_run_exits_non_zero(self):
+        self.assertEqual(self._run_with_status("limit"), 2)
+        self.assertEqual(self._run_with_status("timeout"), 2)
+        self.assertEqual(self._run_with_status("completed"), 0)
+
+
 class NormalizeTests(unittest.TestCase):
     def test_file_process_registry_and_network_events(self):
         report = report_with(
@@ -126,7 +154,7 @@ class NormalizeTests(unittest.TestCase):
                 api_arg("hKey", "HKEY_CURRENT_USER"),
                 api_arg("lpSubKey", "Software\\X"),
                 api_arg("lpValueName", "v"),
-            ]),
+            ], return_value="0x0"),
             api_event("ws2_32.gethostbyname", [api_arg("name", "example.com")]),
         )
         _, events = normalize(report)
@@ -140,6 +168,101 @@ class NormalizeTests(unittest.TestCase):
                       descriptions[5])
         self.assertEqual(descriptions[6], "Запросил DNS: example.com")
         self.assertTrue(all(event["notable"] for event in events))
+
+    def test_api_descriptions_follow_return_values(self):
+        report = report_with(
+            api_event("kernel32.CreateProcessW",
+                      [api_arg("lpCommandLine", "bad.exe")], return_value="0x0"),
+            api_event("kernel32.CreateProcessW",
+                      [api_arg("lpCommandLine", "good.exe")], return_value="0x1"),
+            api_event("kernel32.CreateFileW", [
+                api_arg("lpFileName", "C:\\Temp\\a.txt"),
+                api_arg("dwCreationDisposition", "OPEN_EXISTING", 3, "int"),
+            ], return_value="0xffffffffffffffff"),
+            api_event("kernel32.WriteFile", [
+                api_arg("hFile", "0x0", 0, "handle"),
+                api_arg("nNumberOfBytesToWrite", "16", 16, "int"),
+            ], return_value="0x0"),
+            api_event("advapi32.RegSetValueExA", [
+                api_arg("hKey", "HKEY_CURRENT_USER"),
+                api_arg("lpSubKey", "Software\\X"),
+                api_arg("lpValueName", "v"),
+            ], return_value="0x5"),
+            api_event("advapi32.RegSetValueExA", [
+                api_arg("hKey", "HKEY_CURRENT_USER"),
+                api_arg("lpSubKey", "Software\\Y"),
+                api_arg("lpValueName", "w"),
+            ], return_value="0x0"),
+            api_event("kernel32.CreateProcessW",
+                      [api_arg("lpCommandLine", "legacy.exe")], return_value=None),
+        )
+        _, events = normalize(report)
+        descriptions = [event["description"] for event in events]
+        self.assertEqual(descriptions[0], "Не удалось запустить процесс: bad.exe")
+        self.assertEqual(descriptions[1], "Запустил процесс: good.exe")
+        self.assertTrue(descriptions[2].startswith("Не удалось открыть файл: C:\\Temp\\a.txt"))
+        self.assertTrue(descriptions[3].startswith("Не удалось записать 16 байт"))
+        self.assertTrue(descriptions[4].startswith("Не удалось записать значение реестра"))
+        self.assertTrue(descriptions[5].startswith("Записал значение реестра"))
+        self.assertEqual(descriptions[6], "Запустил процесс: legacy.exe")
+
+    def test_api_call_limit_marks_partial_and_suppresses_anti_analysis(self):
+        report = report_with(
+            api_event("kernel32.CreateFileW",
+                      [api_arg("lpFileName", "C:\\Temp\\a.txt")], return_value="0x0"),
+            api_calls=1,
+        )
+        report["runs"][0]["error"] = {
+            "type": "api_call_limit", "pc": "0x40107f", "tid": 1260, "pid": 1240,
+            "limit": 1, "last_api": "kernel32.CreateFileW",
+        }
+        sandbox, events = normalize(report)
+        self.assertEqual(sandbox["status"], "limit")
+        self.assertTrue(sandbox["partial"])
+        limit = sandbox["execution_limit"]
+        self.assertEqual(limit["type"], "api_call_limit")
+        self.assertEqual(limit["limit"], 1)
+        self.assertEqual(limit["api"], "kernel32.CreateFileW")
+        self.assertFalse(sandbox["anti_analysis"]["suspected"])
+        self.assertEqual(sandbox["anti_analysis"]["data_status"], "sufficient")
+        error = next(event for event in events if event["type"] == "error")
+        self.assertIn("api_call_limit", error["description"])
+        self.assertIn("лимит 1", error["description"])
+        summary = build_summary(sandbox, events)
+        self.assertIn("остановлена по лимиту", summary)
+        self.assertIn("результаты частичные", summary)
+
+    def test_unavailable_run_is_insufficient_data(self):
+        sandbox, events = normalize(
+            {}, status="unavailable",
+            errors=[{"type": "unavailable", "message": "Speakeasy недоступен"}],
+        )
+        anti = sandbox["anti_analysis"]
+        self.assertEqual(sandbox["data_status"], "insufficient")
+        self.assertFalse(anti["suspected"])
+        self.assertEqual(anti["data_status"], "insufficient")
+        self.assertEqual(anti["summary"], "Недостаточно данных")
+        summary = build_summary(sandbox, events)
+        self.assertIn("недостаточно данных", summary)
+        self.assertNotIn("возможно", summary)
+
+    def test_failed_run_without_events_is_insufficient_data(self):
+        report = {"runs": [{
+            "api_call_count": 0,
+            "events": [],
+            "error": {"type": "invalid_image", "message": "bad image"},
+        }]}
+        sandbox, _ = normalize(report, status="failed")
+        self.assertFalse(sandbox["execution_started"])
+        self.assertEqual(sandbox["data_status"], "insufficient")
+        self.assertFalse(sandbox["anti_analysis"]["suspected"])
+
+    def test_completed_run_without_execution_is_insufficient_data(self):
+        sandbox, _ = normalize({"runs": [{"events": [], "api_call_count": 0}]})
+        self.assertEqual(sandbox["status"], "completed")
+        self.assertFalse(sandbox["execution_started"])
+        self.assertEqual(sandbox["data_status"], "insufficient")
+        self.assertFalse(sandbox["anti_analysis"]["suspected"])
 
     def test_unknown_and_low_value_apis_are_not_notable(self):
         report = report_with(
@@ -226,6 +349,46 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(trace["events"][0]["kind"], "file_change")
         self.assertEqual(trace["events"][0]["instruction_va"], 0x401010)
 
+    def test_trace_records_sample_module_base_and_hash(self):
+        report = report_with(
+            {"event": "file_create", "path": "C:\\Temp\\a.txt",
+             "open_flags": ["CREATE_ALWAYS"],
+             "pos": {"pid": 1, "tid": 2, "pc": "0x401010"}},
+        )
+        report["sha256"] = HASH
+        report["runs"][0]["memory"] = {"modules": [{
+            "name": "sample.exe", "path": "C:\\Temp\\sample.exe",
+            "base": "0x400000", "size": 0x10000,
+        }]}
+        _, events = normalize(report)
+        trace = build_trace(HASH, events, "run", report=report)
+        item = trace["events"][0]
+        self.assertEqual(item["instruction_va"], 0x401010)
+        self.assertEqual(item["module_base"], 0x400000)
+        self.assertEqual(item["module_sha256"], HASH)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trace.json"
+            path.write_text(json.dumps(trace), encoding="utf-8")
+            loaded = read_trace(path)
+        self.assertEqual(loaded["events"][0]["module_base"], 0x400000)
+        self.assertEqual(loaded["events"][0]["module_sha256"], HASH)
+
+    def test_trace_omits_module_binding_for_unknown_pc(self):
+        report = report_with(
+            {"event": "file_create", "path": "C:\\Temp\\a.txt",
+             "pos": {"pid": 1, "tid": 2, "pc": "0x500000"}},
+        )
+        report["runs"][0]["memory"] = {"modules": [{
+            "name": "sample.exe", "path": "C:\\Temp\\sample.exe",
+            "base": "0x400000", "size": 0x1000,
+        }]}
+        _, events = normalize(report)
+        trace = build_trace(HASH, events, "run", report=report)
+        item = trace["events"][0]
+        self.assertEqual(item["instruction_va"], 0x500000)
+        self.assertNotIn("module_base", item)
+        self.assertNotIn("module_sha256", item)
+
 
 class DroppedFileTests(unittest.TestCase):
     def artifact(self, payload):
@@ -292,3 +455,20 @@ class IntegrationTests(unittest.TestCase):
             self.assertTrue(all(event.get("description") for event in events))
             self.assertTrue(all("notable" in event for event in events))
             self.assertEqual(read_sandbox_report(directory)["run_id"], result.run_id)
+
+    @unittest.skipUnless(importlib.util.find_spec("speakeasy"), "Speakeasy не установлен")
+    def test_api_call_limit_is_reported_as_partial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run_sandbox(EXAMPLES / "file.exe", tmp,
+                                 SandboxOptions(timeout=30, api_calls=1))
+            directory = Path(result.directory)
+            self.assertEqual(result.report["status"], "limit")
+            self.assertTrue(result.report["partial"])
+            self.assertEqual(result.report["execution_limit"]["type"], "api_call_limit")
+            summary = (directory / "summary.txt").read_text(encoding="utf-8")
+            self.assertIn("остановлена по лимиту", summary)
+            self.assertIn("результаты частичные", summary)
+            trace = json.loads((directory / "trace.json").read_text(encoding="utf-8"))
+            self.assertTrue(trace["events"])
+            self.assertEqual(trace["events"][0]["module_base"], 0x400000)
+            self.assertEqual(trace["events"][0]["module_sha256"], result.report["sha256"])
