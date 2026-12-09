@@ -17,6 +17,18 @@ from .backend import SandboxOptions
 
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
+# Unicorn maps a 1 GiB translation buffer for every engine it creates, and
+# Speakeasy keeps a probe engine alive next to the real one.  RLIMIT_AS counts
+# those reservations, so the hard ceiling must leave room for at least two
+# buffers plus the Python runtime; otherwise Unicorn aborts with
+# "Could not allocate dynamic translator buffer".
+MIN_VIRTUAL_MEMORY_BYTES = 8 * 1024 * 1024 * 1024
+
+
+def virtual_memory_limit_bytes(memory_mb: int) -> int:
+    """Return the RLIMIT_AS ceiling for one sandbox run."""
+    return max(MIN_VIRTUAL_MEMORY_BYTES, memory_mb * 4 * 1024 * 1024)
+
 
 @dataclass
 class ProcessGuard:
@@ -80,11 +92,12 @@ def _preexec(options: SandboxOptions):
             except (OSError, ValueError):
                 pass
         if sys.platform.startswith("linux"):
-            # A hard virtual-memory ceiling catches runaway mappings.  The
-            # parent still enforces the smaller RSS budget below.
+            # A hard virtual-memory ceiling catches runaway mappings.  It must
+            # stay above Unicorn's per-engine buffers, so the parent RSS
+            # monitor remains the real memory limit.
             limit = getattr(resource, "RLIMIT_AS", None)
             if limit is not None:
-                hard = options.memory_mb * 4 * 1024 * 1024
+                hard = virtual_memory_limit_bytes(options.memory_mb)
                 try:
                     resource.setrlimit(limit, (hard, hard))
                 except (OSError, ValueError):

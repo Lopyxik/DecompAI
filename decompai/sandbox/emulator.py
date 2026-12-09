@@ -120,6 +120,21 @@ def _read_json(path: Path, limit: int) -> Optional[Dict[str, Any]]:
     return value if isinstance(value, dict) else None
 
 
+def _log_tail(path: Path, limit: int = 400) -> str:
+    """Return the end of a worker log for a crash report."""
+    try:
+        if not path.is_file():
+            return ""
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - limit))
+            data = handle.read()
+    except OSError:
+        return ""
+    return clean_text(data.decode("utf-8", "replace").strip(), limit)
+
+
 def _read_manifest(path: Path) -> List[Dict[str, Any]]:
     value = _read_json(path, 1024 * 1024)
     if value is None:
@@ -225,6 +240,14 @@ def _execute(path: Path, out: Path, options: SandboxOptions,
             if meta.get("error"):
                 errors.append({"type": meta.get("status", "error"),
                                "message": meta.get("error")})
+            else:
+                detail = _log_tail(stderr_path)
+                message = "Эмулятор завершился неожиданно"
+                if guard.child.returncode is not None:
+                    message += " (код %s)" % guard.child.returncode
+                if detail:
+                    message += ": " + detail
+                errors.append({"type": "worker_failure", "message": message})
         if meta.get("warning"):
             warnings.append(clean_text(meta["warning"], 512))
         if guard.child.returncode not in (0, None) and status == "completed":

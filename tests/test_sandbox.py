@@ -15,6 +15,9 @@ from decompai.sandbox.backend import SandboxError, SandboxOptions
 from decompai.sandbox.cli import _run
 from decompai.sandbox.describe import DESCRIPTION_LIMIT
 from decompai.sandbox.emulator import check_environment, run_sandbox
+from decompai.sandbox.isolation import (
+    MIN_VIRTUAL_MEMORY_BYTES, ProcessGuard, virtual_memory_limit_bytes,
+)
 from decompai.sandbox.normalize import build_summary, build_trace, normalize_report
 from decompai.sandbox.report import read_sandbox_report
 from decompai.sandbox.worker import extract_dropped
@@ -81,6 +84,42 @@ class EnvironmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(SandboxError):
                 run_sandbox(Path(tmp) / "missing.exe", tmp)
+
+    def test_virtual_memory_limit_leaves_room_for_unicorn_buffers(self):
+        self.assertGreaterEqual(MIN_VIRTUAL_MEMORY_BYTES, 8 * 1024 ** 3)
+        self.assertEqual(virtual_memory_limit_bytes(64), MIN_VIRTUAL_MEMORY_BYTES)
+        self.assertEqual(virtual_memory_limit_bytes(512), MIN_VIRTUAL_MEMORY_BYTES)
+        self.assertEqual(virtual_memory_limit_bytes(8192), 32 * 1024 ** 3)
+
+    def test_worker_crash_is_reported_with_log_tail(self):
+        class Child:
+            pid = 1
+            returncode = 1
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def kill(self):
+                pass
+
+        def fake_launch(command, cwd, options, stdout, stderr):
+            stderr.write(b"Could not allocate dynamic translator buffer\n")
+            stderr.flush()
+            return ProcessGuard(child=Child())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("decompai.sandbox.emulator.launch", fake_launch):
+                result = run_sandbox(EXAMPLES / "empty.exe", tmp,
+                                     SandboxOptions(timeout=5, memory_mb=512))
+        self.assertEqual(result.report["status"], "failed")
+        self.assertEqual(result.report["data_status"], "insufficient")
+        [error] = result.report["errors"]
+        self.assertEqual(error["type"], "worker_failure")
+        self.assertIn("код 1", error["message"])
+        self.assertIn("dynamic translator buffer", error["message"])
 
 
 class CliTests(unittest.TestCase):
